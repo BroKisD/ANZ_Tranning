@@ -3,7 +3,7 @@ BINARY := anz-training
 BINDIR := bin
 VERSION ?=
 
-.PHONY: help build clean fmt fmt-check vet test test-race integration test-all run migrate-up migrate-status migrate-down docker-build up down logs deps e2e
+.PHONY: help build clean fmt fmt-check vet test test-race integration test-all mocks run migrate-up migrate-status migrate-down docker-build up down logs deps e2e
 
 help:
 	@echo "Available targets:"
@@ -17,6 +17,7 @@ help:
 	@echo "  make test-race      Run unit tests with the race detector"
 	@echo "  make integration    Run integration tests (requires Docker)"
 	@echo "  make test-all       Run unit and integration tests"
+	@echo "  make mocks          Regenerate mockery mocks (needs mockery v3: go install github.com/vektra/mockery/v3@v3.9.2)"
 	@echo "  make migrate-up     Apply database migrations"
 	@echo "  make migrate-status Show database migration status"
 	@echo "  make migrate-down   Roll migrations down to VERSION"
@@ -63,6 +64,9 @@ integration:
 	$(GO) test -v -tags=integration ./...
 
 test-all: test integration
+
+mocks:
+	mockery
 
 run:
 	$(GO) run . serve
