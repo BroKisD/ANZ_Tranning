@@ -65,10 +65,14 @@ integration:
 
 test-all: test integration
 
-MOCK_IFACES := ProjectStore,IntegrationReader,RepoHost,CodeGenerator,SecretReader,Deployer,RunWatcher,MonitorStore,WorkflowClient,WorkflowDispatcher,GCPBinder,UserRepository
-
+# gomock only for interfaces with several methods; one generated file per source file.
+MOCKGEN := mockgen -package=service -self_package=anz-training/service
 mocks:
-	mockgen -destination=service/mocks_test.go -package=service -self_package=anz-training/service anz-training/service $(MOCK_IFACES)
+	$(MOCKGEN) -destination=service/ports_mock_test.go anz-training/service RepoHost,CodeGenerator
+	$(MOCKGEN) -destination=service/deploy_mock_test.go anz-training/service Deployer
+	$(MOCKGEN) -destination=service/user_mock_test.go anz-training/service UserRepository
+	$(MOCKGEN) -destination=service/temporal_runner_mock_test.go anz-training/service WorkflowClient
+	$(MOCKGEN) -destination=service/cloudrun_deployer_mock_test.go anz-training/service GCPBinder
 
 run:
 	$(GO) run . serve

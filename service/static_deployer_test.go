@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"go.uber.org/mock/gomock"
-
 	"anz-training/model"
 	"anz-training/service"
 )
@@ -18,7 +16,7 @@ var staticCreds = model.GCPCreds{
 }
 
 func TestStaticDeployer_PrepareReturnsFixedCredsWithoutTouchingGCP(t *testing.T) {
-	d, err := service.NewStaticDeployer(staticCreds, service.NewMockWorkflowDispatcher(gomock.NewController(t)))
+	d, err := service.NewStaticDeployer(staticCreds, &fakeDispatcher{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,11 +30,13 @@ func TestStaticDeployer_PrepareReturnsFixedCredsWithoutTouchingGCP(t *testing.T)
 }
 
 func TestStaticDeployer_Trigger(t *testing.T) {
-	disp := service.NewMockWorkflowDispatcher(gomock.NewController(t))
-	disp.EXPECT().DispatchWorkflow(gomock.Any(), ghCreds, "https://github.com/acme/repo", "deploy.yml", "main").Return(nil)
+	disp := &fakeDispatcher{}
 	d, _ := service.NewStaticDeployer(staticCreds, disp)
 	if err := d.Trigger(context.Background(), ghCreds, "https://github.com/acme/repo"); err != nil {
 		t.Fatal(err)
+	}
+	if disp.file != "deploy.yml" || disp.ref != "main" || disp.repoURL != "https://github.com/acme/repo" {
+		t.Fatalf("dispatch = %+v", disp)
 	}
 }
 
@@ -48,7 +48,7 @@ func TestStaticDeployer_RejectsIncompleteCreds(t *testing.T) {
 	} {
 		c := staticCreds
 		mut(&c)
-		if _, err := service.NewStaticDeployer(c, service.NewMockWorkflowDispatcher(gomock.NewController(t))); err == nil {
+		if _, err := service.NewStaticDeployer(c, &fakeDispatcher{}); err == nil {
 			t.Errorf("%+v must be rejected", c)
 		}
 	}

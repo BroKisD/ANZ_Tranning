@@ -59,6 +59,17 @@ func (e *actEnv) expectGenerate(apiKey string) *gomock.Call {
 	return gen
 }
 
+// fakeSecretReader: SecretReader has a single method, so a small fake beats a mock.
+type fakeSecretReader struct {
+	val string
+	ref string
+}
+
+func (f *fakeSecretReader) GetSecret(_ context.Context, ref string) (string, error) {
+	f.ref = ref
+	return f.val, nil
+}
+
 func nonRetryable(err error) bool {
 	var ae *temporal.ApplicationError
 	return errors.As(err, &ae) && ae.NonRetryable()
@@ -153,8 +164,7 @@ func TestActivities_GenerateAndOpenPR_HappyPath(t *testing.T) {
 func TestActivities_GenerateAndOpenPR_BYOKKeyPassedToGenerator(t *testing.T) {
 	byok := testutil.GCPCreds
 	byok.AnthropicSecretRef = "projects/x/secrets/k/versions/1"
-	sr := service.NewMockSecretReader(gomock.NewController(t))
-	sr.EXPECT().GetSecret(gomock.Any(), byok.AnthropicSecretRef).Return("sk-user-key", nil)
+	sr := &fakeSecretReader{val: "sk-user-key"}
 	e := newActEnv(t, sr)
 	e.ints.Put(t, e.key, "u1", model.ProviderGCP, byok)
 	prepared(e)
@@ -162,6 +172,9 @@ func TestActivities_GenerateAndOpenPR_BYOKKeyPassedToGenerator(t *testing.T) {
 	e.host.EXPECT().PushAndOpenPR(gomock.Any(), e.dir, actGH, gomock.Any(), "main").Return("https://github.com/acme/p1/pull/1", nil)
 	if _, err := e.a.GenerateAndOpenPR(context.Background(), service.GenerateInput{ProjectID: "p1"}); err != nil {
 		t.Fatal(err)
+	}
+	if sr.ref != byok.AnthropicSecretRef {
+		t.Fatalf("secret ref %q, want %q", sr.ref, byok.AnthropicSecretRef)
 	}
 }
 
@@ -330,9 +343,9 @@ func TestActivities_MarkFailed_TruncatesLongMessage(t *testing.T) {
 func TestActivities_WatchDeploy_RecordsTheResult(t *testing.T) {
 	e := newActEnv(t, nil)
 	deployed(e, model.StatusDeploying, model.StepMerged)
-	w := newScripted(t, []service.DeployRun{
+	w := &scriptedWatcher{results: []service.DeployRun{
 		{Found: true, CreatedAt: t0, Done: true, Conclusion: "success", LiveURL: "https://app.run.app"},
-	})
+	}}
 	e.a.Monitor = service.NewDeployMonitor(e.store, w, service.DeployMonitorConfig{Poll: time.Millisecond, StartTimeout: time.Second, Timeout: 2 * time.Second})
 	if err := e.a.WatchDeploy(context.Background(), service.WatchInput{ProjectID: "p1", Since: time.Unix(1000, 0)}); err != nil {
 		t.Fatal(err)
