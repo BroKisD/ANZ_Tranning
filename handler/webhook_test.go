@@ -14,7 +14,6 @@ import (
 
 	"anz-training/handler"
 	"anz-training/helper"
-	handlermocks "anz-training/mocks/handler"
 	"anz-training/model"
 	"anz-training/service"
 )
@@ -271,7 +270,7 @@ func TestWebhook_SuccessDoesNotOverrideRealFailure(t *testing.T) {
 // ---- signalling the workflow ----
 
 // signalAPI serves only the webhook, with a signaler attached.
-func signalAPI(t *testing.T, status, step string) (*httptest.Server, *testutil.MemStore, *handlermocks.MockDeploySignaler, string) {
+func signalAPI(t *testing.T, status, step string) (*httptest.Server, *testutil.MemStore, *handler.MockDeploySignaler, string) {
 	t.Helper()
 	ms := testutil.NewMemStore()
 	ms.Add(model.Project{ID: "p1", OwnerID: "u1", Name: "App", Prompt: "x", Status: status, CurrentStep: step})
@@ -279,7 +278,7 @@ func signalAPI(t *testing.T, status, step string) (*httptest.Server, *testutil.M
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig := handlermocks.NewMockDeploySignaler(t)
+	sig := handler.NewMockDeploySignaler(t)
 	wh.Signaler = sig
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/webhooks/github", wh.GitHubWebhook)

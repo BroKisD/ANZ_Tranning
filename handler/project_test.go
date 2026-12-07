@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/mock"
 
 	"anz-training/handler"
-	handlermocks "anz-training/mocks/handler"
 	"anz-training/model"
 	"anz-training/repository"
 	"anz-training/service"
@@ -35,7 +34,7 @@ type projStore struct {
 
 type projAPI struct {
 	store  *projStore
-	runner *handlermocks.MockProjectRunner
+	runner *handler.MockProjectRunner
 	srv    *httptest.Server
 }
 
@@ -47,7 +46,7 @@ func newProjAPI(t *testing.T, withIntegrations bool) *projAPI {
 		mi.Put(t, testutil.TestKey(5), "u1", model.ProviderGitHub, model.GitHubCreds{Owner: "acme", Token: "ghp_x"})
 		mi.Put(t, testutil.TestKey(5), "u1", model.ProviderGCP, testutil.GCPCreds)
 	}
-	a := &projAPI{store: &projStore{ms, mi}, runner: handlermocks.NewMockProjectRunner(t)}
+	a := &projAPI{store: &projStore{ms, mi}, runner: handler.NewMockProjectRunner(t)}
 	a.srv = newProjectServer(t, a.store, a.runner)
 	return a
 }

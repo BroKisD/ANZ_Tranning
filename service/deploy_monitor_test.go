@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/mock"
 
-	servicemocks "anz-training/mocks/service"
 	"anz-training/model"
 	"anz-training/service"
 )
@@ -20,13 +19,13 @@ import (
 // then repeats the last one (the number of polls depends on timing, so a fixed
 // count of expectations would be brittle). It records each `since` it was given.
 type scriptedWatcher struct {
-	*servicemocks.MockRunWatcher
+	*service.MockRunWatcher
 	mu     sync.Mutex
 	sinces []time.Time
 }
 
 func newScripted(t *testing.T, results []service.DeployRun, errs ...error) *scriptedWatcher {
-	w := &scriptedWatcher{MockRunWatcher: servicemocks.NewMockRunWatcher(t)}
+	w := &scriptedWatcher{MockRunWatcher: service.NewMockRunWatcher(t)}
 	calls := 0
 	w.EXPECT().DeployRun(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ context.Context, _ model.GitHubCreds, _ string, since time.Time) (service.DeployRun, error) {

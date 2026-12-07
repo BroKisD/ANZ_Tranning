@@ -11,7 +11,6 @@ import (
 	"go.temporal.io/sdk/temporal"
 
 	"anz-training/internal/testutil"
-	servicemocks "anz-training/mocks/service"
 	"anz-training/model"
 	"anz-training/service"
 )
@@ -27,8 +26,8 @@ type actEnv struct {
 	a     *service.Activities
 	store *testutil.MemStore
 	ints  *testutil.MemIntegrations
-	host  *servicemocks.MockRepoHost
-	gen   *servicemocks.MockCodeGenerator
+	host  *service.MockRepoHost
+	gen   *service.MockCodeGenerator
 	dir   string // the workspace the generator "produces"
 	key   []byte
 }
@@ -37,7 +36,7 @@ func newActEnv(t *testing.T, secrets service.SecretReader) *actEnv {
 	t.Helper()
 	e := &actEnv{
 		t: t, store: testutil.NewMemStore(), ints: testutil.NewMemIntegrations(),
-		host: servicemocks.NewMockRepoHost(t), gen: servicemocks.NewMockCodeGenerator(t), dir: t.TempDir(), key: testutil.TestKey(5),
+		host: service.NewMockRepoHost(t), gen: service.NewMockCodeGenerator(t), dir: t.TempDir(), key: testutil.TestKey(5),
 	}
 	e.ints.Put(t, e.key, "u1", model.ProviderGitHub, actGH)
 	e.ints.Put(t, e.key, "u1", model.ProviderGCP, testutil.GCPCreds)
@@ -81,7 +80,7 @@ func TestActivities_ClaimProject_OnlyOnce(t *testing.T) {
 
 func TestActivities_PrepareAndCreateRepo_PreparesBeforeRepoInDeployMode(t *testing.T) {
 	e := newActEnv(t, nil)
-	fd := servicemocks.NewMockDeployer(t)
+	fd := service.NewMockDeployer(t)
 	e.withDeployer(fd)
 	name := service.ServiceName("My App", "p1")
 	prepare := fd.EXPECT().Prepare(mock.Anything, service.DeployTarget{ProjectID: "p1", ServiceName: name, RepoOwner: "acme", RepoName: name}).
@@ -101,7 +100,7 @@ func TestActivities_PrepareAndCreateRepo_PreparesBeforeRepoInDeployMode(t *testi
 
 func TestActivities_PrepareAndCreateRepo_PrepareFailure(t *testing.T) {
 	e := newActEnv(t, nil)
-	fd := servicemocks.NewMockDeployer(t)
+	fd := service.NewMockDeployer(t)
 	fd.EXPECT().Prepare(mock.Anything, mock.Anything).Return(model.GCPCreds{}, errors.New("iam denied")).Once()
 	e.withDeployer(fd) // CreateRepo has no expectation: creating the repo after a failed Prepare fails the test
 	_, err := e.a.PrepareAndCreateRepo(context.Background(), service.CreateRepoInput{ProjectID: "p1", NoGCP: true, Deploy: true})
@@ -154,7 +153,7 @@ func TestActivities_GenerateAndOpenPR_HappyPath(t *testing.T) {
 func TestActivities_GenerateAndOpenPR_BYOKKeyPassedToGenerator(t *testing.T) {
 	byok := testutil.GCPCreds
 	byok.AnthropicSecretRef = "projects/x/secrets/k/versions/1"
-	sr := servicemocks.NewMockSecretReader(t)
+	sr := service.NewMockSecretReader(t)
 	sr.EXPECT().GetSecret(mock.Anything, byok.AnthropicSecretRef).Return("sk-user-key", nil).Once()
 	e := newActEnv(t, sr)
 	e.ints.Put(t, e.key, "u1", model.ProviderGCP, byok)
@@ -247,7 +246,7 @@ func TestActivities_ClaimRedeploy_FromSuccessAndFailedAfterMerge(t *testing.T) {
 		{model.StatusFailed, model.StepMerged},
 	} {
 		e := newActEnv(t, nil)
-		e.withDeployer(servicemocks.NewMockDeployer(t))
+		e.withDeployer(service.NewMockDeployer(t))
 		deployed(e, tc.status, tc.step)
 		ok, err := e.a.ClaimRedeploy(context.Background(), "p1")
 		if err != nil || !ok {
@@ -266,7 +265,7 @@ func TestActivities_ClaimRedeploy_Refusals(t *testing.T) {
 		"waiting for approval":    {model.StatusWaitingForApproval, model.StepTestsPassed},
 	} {
 		e := newActEnv(t, nil)
-		e.withDeployer(servicemocks.NewMockDeployer(t))
+		e.withDeployer(service.NewMockDeployer(t))
 		deployed(e, tc.status, tc.step)
 		if ok, err := e.a.ClaimRedeploy(context.Background(), "p1"); err != nil || ok {
 			t.Fatalf("%s: claim = %v, %v; want false", name, ok, err)
@@ -279,7 +278,7 @@ func TestActivities_ClaimRedeploy_Refusals(t *testing.T) {
 
 func TestActivities_TriggerDeploy_UsesDeployer(t *testing.T) {
 	e := newActEnv(t, nil)
-	fd := servicemocks.NewMockDeployer(t)
+	fd := service.NewMockDeployer(t)
 	e.withDeployer(fd)
 	deployed(e, model.StatusDeploying, model.StepMerged)
 	fd.EXPECT().Trigger(mock.Anything, actGH, "https://github.com/acme/x").Return(nil).Once()

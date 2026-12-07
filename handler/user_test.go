@@ -2,7 +2,6 @@ package handler_test
 
 import (
 	"anz-training/handler"
-	handlermocks "anz-training/mocks/handler"
 	"anz-training/model"
 	"bytes"
 	"encoding/json"
@@ -15,7 +14,7 @@ import (
 
 func TestHandler_Create(t *testing.T) {
 	t.Run("Success - 201 Created", func(t *testing.T) {
-		mockSvc := handlermocks.NewMockUserService(t)
+		mockSvc := handler.NewMockUserService(t)
 		mockSvc.EXPECT().Create(mock.Anything, "test@example.com", "Test User").
 			Return(&model.User{Email: "test@example.com", Name: "Test User"}, nil).Once()
 
@@ -36,7 +35,7 @@ func TestHandler_Create(t *testing.T) {
 	})
 
 	t.Run("Failure - 409 Conflict (Email Taken)", func(t *testing.T) {
-		mockSvc := handlermocks.NewMockUserService(t)
+		mockSvc := handler.NewMockUserService(t)
 		mockSvc.EXPECT().Create(mock.Anything, "existing@example.com", "User").Return(nil, model.ErrEmailTaken).Once()
 
 		handler := handler.NewUserHandler(mockSvc)
@@ -57,7 +56,7 @@ func TestHandler_Create(t *testing.T) {
 
 func TestHandler_Get(t *testing.T) {
 	t.Run("Success - 200 OK", func(t *testing.T) {
-		mockSvc := handlermocks.NewMockUserService(t)
+		mockSvc := handler.NewMockUserService(t)
 		mockSvc.EXPECT().GetByEmail(mock.Anything, "test@example.com").Return(&model.User{Email: "test@example.com", Name: "Found User"}, nil).Once()
 
 		handler := handler.NewUserHandler(mockSvc)
@@ -73,7 +72,7 @@ func TestHandler_Get(t *testing.T) {
 	})
 
 	t.Run("Failure - 404 Not Found", func(t *testing.T) {
-		mockSvc := handlermocks.NewMockUserService(t)
+		mockSvc := handler.NewMockUserService(t)
 		mockSvc.EXPECT().GetByEmail(mock.Anything, "notfound@example.com").Return(nil, model.ErrNotFound).Once()
 
 		handler := handler.NewUserHandler(mockSvc)

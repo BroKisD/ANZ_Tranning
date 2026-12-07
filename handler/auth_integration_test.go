@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/mock"
 
 	"anz-training/handler"
-	handlermocks "anz-training/mocks/handler"
 	"anz-training/model"
 )
 
@@ -181,7 +180,7 @@ func TestIntegration_UpsertGCP_ValidationAndEncryption(t *testing.T) {
 
 func TestIntegration_BYOK_StoresOnlyRef(t *testing.T) {
 	st := newFakeStore()
-	sec := handlermocks.NewMockSecretStore(t)
+	sec := handler.NewMockSecretStore(t)
 	// the raw key goes to the secret store, and only the returned ref is kept
 	sec.EXPECT().PutSecret(mock.Anything, "anthropic-key-u1", "sk-ant-SUPERSECRET").
 		Return("projects/p/secrets/anthropic-key-u1/versions/latest", nil).Once()
@@ -223,7 +222,7 @@ func TestIntegration_BYOK_Failures(t *testing.T) {
 
 	// secret store failure must not save anything or echo the key
 	st = newFakeStore()
-	failing := handlermocks.NewMockSecretStore(t)
+	failing := handler.NewMockSecretStore(t)
 	failing.EXPECT().PutSecret(mock.Anything, mock.Anything, mock.Anything).Return("", errors.New("boom sk-ant-x")).Once()
 	s = newIntegrationServer(t, st, failing)
 	code, resp := do(t, s, "POST", "/api/integrations", "u1", b)

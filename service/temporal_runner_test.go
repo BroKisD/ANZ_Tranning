@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/mock"
 
 	"anz-training/internal/testutil"
-	servicemocks "anz-training/mocks/service"
 	"anz-training/model"
 	"anz-training/service"
 )
@@ -28,12 +27,12 @@ func alreadyStarted() error {
 	return serviceerror.NewWorkflowExecutionAlreadyStarted("running", "req", "run")
 }
 
-func newRunner(t *testing.T, withDeployer bool) (*service.TemporalRunner, *servicemocks.MockWorkflowClient, *testutil.MemStore) {
+func newRunner(t *testing.T, withDeployer bool) (*service.TemporalRunner, *service.MockWorkflowClient, *testutil.MemStore) {
 	t.Helper()
-	c, st := servicemocks.NewMockWorkflowClient(t), testutil.NewMemStore()
+	c, st := service.NewMockWorkflowClient(t), testutil.NewMemStore()
 	var d service.Deployer
 	if withDeployer {
-		d = servicemocks.NewMockDeployer(t) // the runner only checks it is set; any call is a failure
+		d = service.NewMockDeployer(t) // the runner only checks it is set; any call is a failure
 	}
 	return service.NewTemporalRunner(c, st, service.WorkflowConfig{Deploy: withDeployer}, d), c, st
 }
@@ -41,7 +40,7 @@ func newRunner(t *testing.T, withDeployer bool) (*service.TemporalRunner, *servi
 // expectExecute expects one ExecuteWorkflow of the named workflow, started the
 // way the runner must start it: project id as workflow id, the projects queue,
 // and "error when already started" (without it the SDK hides a running workflow).
-func expectExecute(c *servicemocks.MockWorkflowClient, id, workflow string, in func(service.ProjectInput) bool) *servicemocks.MockWorkflowClient_ExecuteWorkflow_Call {
+func expectExecute(c *service.MockWorkflowClient, id, workflow string, in func(service.ProjectInput) bool) *service.MockWorkflowClient_ExecuteWorkflow_Call {
 	return c.EXPECT().ExecuteWorkflow(mock.Anything,
 		mock.MatchedBy(func(o client.StartWorkflowOptions) bool {
 			return o.ID == id && o.TaskQueue == service.TaskQueueProjects && o.WorkflowExecutionErrorWhenAlreadyStarted
@@ -52,7 +51,7 @@ func expectExecute(c *servicemocks.MockWorkflowClient, id, workflow string, in f
 
 func anyInput(service.ProjectInput) bool { return true }
 
-func expectSignal(c *servicemocks.MockWorkflowClient, id, signal string) *servicemocks.MockWorkflowClient_SignalWorkflow_Call {
+func expectSignal(c *service.MockWorkflowClient, id, signal string) *service.MockWorkflowClient_SignalWorkflow_Call {
 	return c.EXPECT().SignalWorkflow(mock.Anything, id, "", signal, nil)
 }
 
