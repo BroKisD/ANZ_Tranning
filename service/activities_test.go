@@ -341,9 +341,9 @@ func TestActivities_MarkFailed_TruncatesLongMessage(t *testing.T) {
 func TestActivities_WatchDeploy_RecordsTheResult(t *testing.T) {
 	e := newActEnv(t, nil)
 	deployed(e, model.StatusDeploying, model.StepMerged)
-	w := &scriptedWatcher{results: []service.DeployRun{
+	w := newScripted(t, []service.DeployRun{
 		{Found: true, CreatedAt: t0, Done: true, Conclusion: "success", LiveURL: "https://app.run.app"},
-	}}
+	})
 	e.a.Monitor = service.NewDeployMonitor(e.store, w, service.DeployMonitorConfig{Poll: time.Millisecond, StartTimeout: time.Second, Timeout: 2 * time.Second})
 	if err := e.a.WatchDeploy(context.Background(), service.WatchInput{ProjectID: "p1", Since: time.Unix(1000, 0)}); err != nil {
 		t.Fatal(err)

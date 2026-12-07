@@ -9,33 +9,39 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
+
+	servicemocks "anz-training/mocks/service"
 	"anz-training/model"
 	"anz-training/service"
 )
 
-// scriptedWatcher returns its results in order and then repeats the last one.
+// scriptedWatcher is a MockRunWatcher that answers with results in order and
+// then repeats the last one (the number of polls depends on timing, so a fixed
+// count of expectations would be brittle). It records each `since` it was given.
 type scriptedWatcher struct {
-	mu      sync.Mutex
-	results []service.DeployRun
-	errs    []error // parallel to results; nil entries mean no error
-	calls   int
-	sinces  []time.Time
+	*servicemocks.MockRunWatcher
+	mu     sync.Mutex
+	sinces []time.Time
 }
 
-func (w *scriptedWatcher) DeployRun(_ context.Context, _ model.GitHubCreds, _ string, since time.Time) (service.DeployRun, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	i := w.calls
-	if i >= len(w.results) {
-		i = len(w.results) - 1
-	}
-	w.calls++
-	w.sinces = append(w.sinces, since)
-	var err error
-	if i < len(w.errs) {
-		err = w.errs[i]
-	}
-	return w.results[i], err
+func newScripted(t *testing.T, results []service.DeployRun, errs ...error) *scriptedWatcher {
+	w := &scriptedWatcher{MockRunWatcher: servicemocks.NewMockRunWatcher(t)}
+	calls := 0
+	w.EXPECT().DeployRun(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, _ model.GitHubCreds, _ string, since time.Time) (service.DeployRun, error) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			i := min(calls, len(results)-1)
+			calls++
+			w.sinces = append(w.sinces, since)
+			var err error
+			if i < len(errs) {
+				err = errs[i]
+			}
+			return results[i], err
+		}).Maybe()
+	return w
 }
 
 func newMonitor(t *testing.T, w service.RunWatcher) (*service.DeployMonitor, *testutil.MemStore) {
@@ -55,14 +61,14 @@ func watch(m *service.DeployMonitor) {
 var t0 = time.Unix(2000, 0)
 
 func TestDeployMonitor_ProgressThenSuccess(t *testing.T) {
-	w := &scriptedWatcher{results: []service.DeployRun{
+	w := newScripted(t, []service.DeployRun{
 		{Found: true, CreatedAt: t0},
 		{Found: true, CreatedAt: t0, Step: model.StepBuilding},
 		{Found: true, CreatedAt: t0, Step: model.StepBuilding}, // repeated: no extra write
 		{Found: true, CreatedAt: t0, Step: model.StepTesting},
 		{Found: true, CreatedAt: t0, Step: model.StepDeploying},
 		{Found: true, CreatedAt: t0, Step: model.StepDeploying, Done: true, Conclusion: "success", LiveURL: "https://x-1.a.run.app"},
-	}}
+	})
 	m, st := newMonitor(t, w)
 	watch(m)
 
@@ -81,9 +87,9 @@ func TestDeployMonitor_ProgressThenSuccess(t *testing.T) {
 
 func TestDeployMonitor_FailureNamesTheStage(t *testing.T) {
 	for stage, step := range map[string]string{"build": model.StepBuilding, "test": model.StepTesting, "deploy": model.StepDeploying, "": ""} {
-		w := &scriptedWatcher{results: []service.DeployRun{
+		w := newScripted(t, []service.DeployRun{
 			{Found: true, CreatedAt: t0, Step: step, Done: true, Conclusion: "failure", FailedStage: stage},
-		}}
+		})
 		m, st := newMonitor(t, w)
 		watch(m)
 		p := st.Get("p1")
@@ -98,7 +104,7 @@ func TestDeployMonitor_FailureNamesTheStage(t *testing.T) {
 }
 
 func TestDeployMonitor_NoRunStartedFails(t *testing.T) {
-	m, st := newMonitor(t, &scriptedWatcher{results: []service.DeployRun{{}}})
+	m, st := newMonitor(t, newScripted(t, []service.DeployRun{{}}))
 	watch(m)
 	if p := st.Get("p1"); p.Status != model.StatusFailed || !strings.Contains(p.ErrorMessage, "did not start") {
 		t.Fatalf("project = %+v", p)
@@ -107,10 +113,10 @@ func TestDeployMonitor_NoRunStartedFails(t *testing.T) {
 
 func TestDeployMonitor_CancelledRunFollowsTheNewerOne(t *testing.T) {
 	t1 := t0.Add(time.Minute)
-	w := &scriptedWatcher{results: []service.DeployRun{
+	w := newScripted(t, []service.DeployRun{
 		{Found: true, CreatedAt: t0, Step: model.StepBuilding, Done: true, Conclusion: "cancelled"}, // superseded by a re-deploy
 		{Found: true, CreatedAt: t1, Step: model.StepDeploying, Done: true, Conclusion: "success", LiveURL: "https://x-1.a.run.app"},
-	}}
+	})
 	m, st := newMonitor(t, w)
 	watch(m)
 	if p := st.Get("p1"); p.Status != model.StatusSuccess {
@@ -122,10 +128,10 @@ func TestDeployMonitor_CancelledRunFollowsTheNewerOne(t *testing.T) {
 }
 
 func TestDeployMonitor_CancelledWithNoReplacementFails(t *testing.T) {
-	w := &scriptedWatcher{results: []service.DeployRun{
+	w := newScripted(t, []service.DeployRun{
 		{Found: true, CreatedAt: t0, Done: true, Conclusion: "cancelled"},
 		{}, // nothing newer
-	}}
+	})
 	m, st := newMonitor(t, w)
 	watch(m)
 	if p := st.Get("p1"); p.Status != model.StatusFailed || !strings.Contains(p.ErrorMessage, "cancelled") {
@@ -135,9 +141,9 @@ func TestDeployMonitor_CancelledWithNoReplacementFails(t *testing.T) {
 
 func TestDeployMonitor_SuccessWithoutValidURLFails(t *testing.T) {
 	for _, u := range []string{"", "http://x.example.com", "javascript:alert(1)"} {
-		w := &scriptedWatcher{results: []service.DeployRun{
+		w := newScripted(t, []service.DeployRun{
 			{Found: true, CreatedAt: t0, Done: true, Conclusion: "success", LiveURL: u},
-		}}
+		})
 		m, st := newMonitor(t, w)
 		watch(m)
 		if p := st.Get("p1"); p.Status != model.StatusFailed || p.LiveURL != "" {
@@ -147,10 +153,9 @@ func TestDeployMonitor_SuccessWithoutValidURLFails(t *testing.T) {
 }
 
 func TestDeployMonitor_ToleratesTransientErrors(t *testing.T) {
-	w := &scriptedWatcher{
-		results: []service.DeployRun{{}, {}, {Found: true, CreatedAt: t0, Done: true, Conclusion: "success", LiveURL: "https://x-1.a.run.app"}},
-		errs:    []error{errors.New("github 502"), errors.New("github 502"), nil},
-	}
+	w := newScripted(t,
+		[]service.DeployRun{{}, {}, {Found: true, CreatedAt: t0, Done: true, Conclusion: "success", LiveURL: "https://x-1.a.run.app"}},
+		errors.New("github 502"), errors.New("github 502"))
 	m, st := newMonitor(t, w)
 	watch(m)
 	if p := st.Get("p1"); p.Status != model.StatusSuccess {
@@ -161,7 +166,7 @@ func TestDeployMonitor_ToleratesTransientErrors(t *testing.T) {
 func TestDeployMonitor_TimeoutFails(t *testing.T) {
 	st := testutil.NewMemStore()
 	st.Add(model.Project{ID: "p1", Status: model.StatusDeploying, CurrentStep: model.StepMerged})
-	m := service.NewDeployMonitor(st, &scriptedWatcher{results: []service.DeployRun{{Found: true, CreatedAt: t0, Step: model.StepBuilding}}},
+	m := service.NewDeployMonitor(st, newScripted(t, []service.DeployRun{{Found: true, CreatedAt: t0, Step: model.StepBuilding}}),
 		service.DeployMonitorConfig{Poll: time.Millisecond, StartTimeout: time.Second, Timeout: 50 * time.Millisecond})
 	watch(m)
 	if p := st.Get("p1"); p.Status != model.StatusFailed || !strings.Contains(p.ErrorMessage, service.WatchdogFailurePrefix) {
@@ -170,7 +175,7 @@ func TestDeployMonitor_TimeoutFails(t *testing.T) {
 }
 
 func TestDeployMonitor_ContextCancelLeavesProjectAlone(t *testing.T) {
-	m, st := newMonitor(t, &scriptedWatcher{results: []service.DeployRun{{Found: true, CreatedAt: t0, Step: model.StepBuilding}}})
+	m, st := newMonitor(t, newScripted(t, []service.DeployRun{{Found: true, CreatedAt: t0, Step: model.StepBuilding}}))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { m.Watch(ctx, "p1", model.GitHubCreds{}, "https://github.com/acme/x", time.Now()); close(done) }()
@@ -187,7 +192,7 @@ func TestDeployMonitor_ContextCancelLeavesProjectAlone(t *testing.T) {
 }
 
 func TestDeployMonitor_DoesNotOverwriteAFinishedProject(t *testing.T) {
-	w := &scriptedWatcher{results: []service.DeployRun{{Found: true, CreatedAt: t0, Done: true, Conclusion: "failure", FailedStage: "build"}}}
+	w := newScripted(t, []service.DeployRun{{Found: true, CreatedAt: t0, Done: true, Conclusion: "failure", FailedStage: "build"}})
 	m, st := newMonitor(t, w)
 	st.Projects["p1"].Status = model.StatusSuccess
 	watch(m)
