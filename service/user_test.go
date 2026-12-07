@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/stretchr/testify/mock"
+	"go.uber.org/mock/gomock"
 
 	"anz-training/model"
 	"anz-training/service"
@@ -25,25 +25,25 @@ func TestUserService_Create(t *testing.T) {
 		{"empty name", "a@b.co", "  ", func(*service.MockUserRepository) {}, model.ErrValidation},
 		{"invalid email", "nope", "Ann", func(*service.MockUserRepository) {}, model.ErrValidation},
 		{"email taken", "a@b.co", "Ann", func(r *service.MockUserRepository) {
-			r.EXPECT().FindUserByEmail(mock.Anything, "a@b.co").Return(&model.User{}, nil).Once()
+			r.EXPECT().FindUserByEmail(gomock.Any(), "a@b.co").Return(&model.User{}, nil)
 		}, model.ErrEmailTaken},
 		{"lookup error", "a@b.co", "Ann", func(r *service.MockUserRepository) {
-			r.EXPECT().FindUserByEmail(mock.Anything, "a@b.co").Return(nil, boom).Once()
+			r.EXPECT().FindUserByEmail(gomock.Any(), "a@b.co").Return(nil, boom)
 		}, boom},
 		{"insert error", "a@b.co", "Ann", func(r *service.MockUserRepository) {
-			r.EXPECT().FindUserByEmail(mock.Anything, "a@b.co").Return(nil, model.ErrNotFound).Once()
-			r.EXPECT().InsertUser(mock.Anything, mock.Anything).Return(boom).Once()
+			r.EXPECT().FindUserByEmail(gomock.Any(), "a@b.co").Return(nil, model.ErrNotFound)
+			r.EXPECT().InsertUser(gomock.Any(), gomock.Any()).Return(boom)
 		}, boom},
 		{"success", " A@B.co ", " Ann ", func(r *service.MockUserRepository) {
-			r.EXPECT().FindUserByEmail(mock.Anything, "a@b.co").Return(nil, model.ErrNotFound).Once()
-			r.EXPECT().InsertUser(mock.Anything, mock.MatchedBy(func(u *model.User) bool {
+			r.EXPECT().FindUserByEmail(gomock.Any(), "a@b.co").Return(nil, model.ErrNotFound)
+			r.EXPECT().InsertUser(gomock.Any(), gomock.Cond(func(u *model.User) bool {
 				return u.Email == "a@b.co" && u.Name == "Ann" && u.ID != ""
-			})).Run(func(_ context.Context, u *model.User) { inserted = u }).Return(nil).Once()
+			})).Do(func(_ context.Context, u *model.User) { inserted = u }).Return(nil)
 		}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := service.NewMockUserRepository(t)
+			repo := service.NewMockUserRepository(gomock.NewController(t))
 			tt.setup(repo)
 			u, err := service.NewUserService(repo).Create(context.Background(), tt.email, tt.userName)
 			if !errors.Is(err, tt.wantErr) {
@@ -63,8 +63,8 @@ func TestUserService_Create(t *testing.T) {
 }
 
 func TestUserService_GetByEmail_Normalizes(t *testing.T) {
-	repo := service.NewMockUserRepository(t)
-	repo.EXPECT().FindUserByEmail(mock.Anything, "a@b.co").Return(&model.User{Email: "a@b.co"}, nil).Once()
+	repo := service.NewMockUserRepository(gomock.NewController(t))
+	repo.EXPECT().FindUserByEmail(gomock.Any(), "a@b.co").Return(&model.User{Email: "a@b.co"}, nil)
 	if _, err := service.NewUserService(repo).GetByEmail(context.Background(), "  A@B.CO "); err != nil {
 		t.Fatal(err)
 	}

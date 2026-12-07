@@ -8,9 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
-
-	"github.com/stretchr/testify/mock"
 
 	"anz-training/handler"
 	"anz-training/model"
@@ -32,9 +31,40 @@ type projStore struct {
 	*testutil.MemIntegrations
 }
 
+type fakeRunner struct {
+	mu          sync.Mutex
+	started     []string
+	startErr    error
+	approveErr  error
+	approvals   [][2]string
+	redeployed  [][2]string
+	redeployErr error
+}
+
+func (f *fakeRunner) Start(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.started = append(f.started, id)
+	return f.startErr
+}
+
+func (f *fakeRunner) Approve(_ context.Context, id, owner string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.approvals = append(f.approvals, [2]string{id, owner})
+	return f.approveErr
+}
+
+func (f *fakeRunner) Redeploy(_ context.Context, id, owner string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.redeployed = append(f.redeployed, [2]string{id, owner})
+	return f.redeployErr
+}
+
 type projAPI struct {
 	store  *projStore
-	runner *handler.MockProjectRunner
+	runner *fakeRunner
 	srv    *httptest.Server
 }
 
@@ -46,7 +76,7 @@ func newProjAPI(t *testing.T, withIntegrations bool) *projAPI {
 		mi.Put(t, testutil.TestKey(5), "u1", model.ProviderGitHub, model.GitHubCreds{Owner: "acme", Token: "ghp_x"})
 		mi.Put(t, testutil.TestKey(5), "u1", model.ProviderGCP, testutil.GCPCreds)
 	}
-	a := &projAPI{store: &projStore{ms, mi}, runner: handler.NewMockProjectRunner(t)}
+	a := &projAPI{store: &projStore{ms, mi}, runner: &fakeRunner{}}
 	a.srv = newProjectServer(t, a.store, a.runner)
 	return a
 }
@@ -82,11 +112,6 @@ func decode(t *testing.T, body string) map[string]any {
 
 func TestProjects_Create(t *testing.T) {
 	a := newProjAPI(t, true)
-	// Start must receive the id of the project that was just stored
-	a.runner.EXPECT().Start(mock.MatchedBy(func(id string) bool {
-		_, err := a.store.GetProject(context.Background(), id)
-		return err == nil
-	})).Return(nil).Once()
 	code, body := do(t, a.srv, "POST", "/api/projects", "u1", map[string]string{"name": "  My App ", "prompt": " todo list "})
 	if code != http.StatusAccepted {
 		t.Fatalf("got %d %s", code, body)
@@ -99,6 +124,9 @@ func TestProjects_Create(t *testing.T) {
 	p := a.store.Get(id)
 	if p.OwnerID != "u1" || p.Name != "My App" || p.Prompt != "todo list" || p.Status != model.StatusPending || p.BranchName != "main" {
 		t.Fatalf("stored project = %+v", p)
+	}
+	if len(a.runner.started) != 1 || a.runner.started[0] != id {
+		t.Fatalf("runner.Start calls = %v", a.runner.started)
 	}
 }
 
@@ -131,14 +159,14 @@ func TestProjects_CreateValidation(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("bad json: got %d", resp.StatusCode)
 	}
-	if len(a.store.Projects) != 0 { // and the runner has no expectation: starting anything fails the test
+	if len(a.store.Projects) != 0 || len(a.runner.started) != 0 {
 		t.Fatal("invalid requests must not create or start anything")
 	}
 }
 
 func TestProjects_StartFailureMarksFailed(t *testing.T) {
 	a := newProjAPI(t, true)
-	a.runner.EXPECT().Start(mock.Anything).Return(errors.New("boom")).Once()
+	a.runner.startErr = errors.New("boom")
 	code, _ := do(t, a.srv, "POST", "/api/projects", "u1", map[string]string{"name": "a", "prompt": "b"})
 	if code != http.StatusInternalServerError {
 		t.Fatalf("got %d", code)
@@ -198,7 +226,7 @@ func TestProjects_Approve(t *testing.T) {
 		service.ErrNoPendingRun:   http.StatusConflict,
 		errors.New("db exploded"): http.StatusInternalServerError,
 	} {
-		a.runner.EXPECT().Approve(mock.Anything, "p1", "u1").Return(errIn).Once()
+		a.runner.approveErr = errIn
 		code, body := do(t, a.srv, "POST", "/api/projects/p1/approve", "u1", nil)
 		if code != want {
 			t.Errorf("approve err=%v: got %d (%s), want %d", errIn, code, body, want)
@@ -206,6 +234,10 @@ func TestProjects_Approve(t *testing.T) {
 		if strings.Contains(body, "db exploded") {
 			t.Error("internal error text leaked to the client")
 		}
+	}
+	last := a.runner.approvals[len(a.runner.approvals)-1]
+	if last != [2]string{"p1", "u1"} {
+		t.Fatalf("runner got %v", last)
 	}
 	if code, _ := do(t, a.srv, "POST", "/api/projects/p1/approve", "", nil); code != 401 {
 		t.Errorf("no user: got %d", code)
@@ -219,10 +251,12 @@ func TestProjects_Deploy(t *testing.T) {
 	if code, _ := do(t, a.srv, "POST", "/api/projects/p1/deploy", "", nil); code != http.StatusUnauthorized {
 		t.Fatalf("no user: %d", code)
 	}
-	a.runner.EXPECT().Redeploy(mock.Anything, "p1", "u1").Return(nil).Once()
 	code, body := do(t, a.srv, "POST", "/api/projects/p1/deploy", "u1", nil)
 	if code != http.StatusAccepted || decode(t, body)["status"] != "deploying" {
 		t.Fatalf("ok: %d %s", code, body)
+	}
+	if len(a.runner.redeployed) != 1 || a.runner.redeployed[0] != [2]string{"p1", "u1"} {
+		t.Fatalf("redeployed = %v", a.runner.redeployed)
 	}
 	for err, want := range map[error]int{
 		model.ErrNotFound:          http.StatusNotFound,
@@ -230,7 +264,7 @@ func TestProjects_Deploy(t *testing.T) {
 		service.ErrAlreadyRunning:  http.StatusConflict,
 		errors.New("boom"):         http.StatusInternalServerError,
 	} {
-		a.runner.EXPECT().Redeploy(mock.Anything, "p1", "u1").Return(err).Once()
+		a.runner.redeployErr = err
 		if code, _ := do(t, a.srv, "POST", "/api/projects/p1/deploy", "u1", nil); code != want {
 			t.Errorf("%v: got %d, want %d", err, code, want)
 		}

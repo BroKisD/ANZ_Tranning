@@ -12,8 +12,6 @@ import (
 	"testing"
 
 	"anz-training/crypto"
-	"github.com/stretchr/testify/mock"
-
 	"anz-training/handler"
 	"anz-training/model"
 )
@@ -45,6 +43,19 @@ func (f *fakeIntegrationStore) ListIntegrations(_ context.Context, u string) ([]
 		}
 	}
 	return out, nil
+}
+
+type fakeSecrets struct {
+	stored map[string]string
+	err    error
+}
+
+func (f *fakeSecrets) PutSecret(_ context.Context, id, v string) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	f.stored[id] = v
+	return "projects/p/secrets/" + id + "/versions/latest", nil
 }
 
 func newIntegrationServer(t *testing.T, st *fakeIntegrationStore, sec handler.SecretStore) *httptest.Server {
@@ -180,10 +191,7 @@ func TestIntegration_UpsertGCP_ValidationAndEncryption(t *testing.T) {
 
 func TestIntegration_BYOK_StoresOnlyRef(t *testing.T) {
 	st := newFakeStore()
-	sec := handler.NewMockSecretStore(t)
-	// the raw key goes to the secret store, and only the returned ref is kept
-	sec.EXPECT().PutSecret(mock.Anything, "anthropic-key-u1", "sk-ant-SUPERSECRET").
-		Return("projects/p/secrets/anthropic-key-u1/versions/latest", nil).Once()
+	sec := &fakeSecrets{stored: map[string]string{}}
 	s := newIntegrationServer(t, st, sec)
 
 	b := gcpBody()
@@ -191,6 +199,9 @@ func TestIntegration_BYOK_StoresOnlyRef(t *testing.T) {
 	code, resp := do(t, s, "POST", "/api/integrations", "u1", b)
 	if code != http.StatusOK || strings.Contains(resp, "SUPERSECRET") {
 		t.Fatalf("got %d %s", code, resp)
+	}
+	if sec.stored["anthropic-key-u1"] != "sk-ant-SUPERSECRET" {
+		t.Fatal("key not sent to secret store")
 	}
 	var c model.GCPCreds
 	decryptRow(t, st, "u1", model.ProviderGCP, &c)
@@ -222,9 +233,7 @@ func TestIntegration_BYOK_Failures(t *testing.T) {
 
 	// secret store failure must not save anything or echo the key
 	st = newFakeStore()
-	failing := handler.NewMockSecretStore(t)
-	failing.EXPECT().PutSecret(mock.Anything, mock.Anything, mock.Anything).Return("", errors.New("boom sk-ant-x")).Once()
-	s = newIntegrationServer(t, st, failing)
+	s = newIntegrationServer(t, st, &fakeSecrets{err: errors.New("boom sk-ant-x")})
 	code, resp := do(t, s, "POST", "/api/integrations", "u1", b)
 	if code != http.StatusBadGateway || strings.Contains(resp, "sk-ant-x") || len(st.rows) != 0 {
 		t.Fatalf("got %d %s rows=%d", code, resp, len(st.rows))

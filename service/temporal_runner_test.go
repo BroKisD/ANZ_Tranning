@@ -14,7 +14,7 @@ import (
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 
-	"github.com/stretchr/testify/mock"
+	"go.uber.org/mock/gomock"
 
 	"anz-training/internal/testutil"
 	"anz-training/model"
@@ -29,10 +29,10 @@ func alreadyStarted() error {
 
 func newRunner(t *testing.T, withDeployer bool) (*service.TemporalRunner, *service.MockWorkflowClient, *testutil.MemStore) {
 	t.Helper()
-	c, st := service.NewMockWorkflowClient(t), testutil.NewMemStore()
+	c, st := service.NewMockWorkflowClient(gomock.NewController(t)), testutil.NewMemStore()
 	var d service.Deployer
 	if withDeployer {
-		d = service.NewMockDeployer(t) // the runner only checks it is set; any call is a failure
+		d = service.NewMockDeployer(gomock.NewController(t)) // the runner only checks it is set; any call is a failure
 	}
 	return service.NewTemporalRunner(c, st, service.WorkflowConfig{Deploy: withDeployer}, d), c, st
 }
@@ -40,26 +40,26 @@ func newRunner(t *testing.T, withDeployer bool) (*service.TemporalRunner, *servi
 // expectExecute expects one ExecuteWorkflow of the named workflow, started the
 // way the runner must start it: project id as workflow id, the projects queue,
 // and "error when already started" (without it the SDK hides a running workflow).
-func expectExecute(c *service.MockWorkflowClient, id, workflow string, in func(service.ProjectInput) bool) *service.MockWorkflowClient_ExecuteWorkflow_Call {
-	return c.EXPECT().ExecuteWorkflow(mock.Anything,
-		mock.MatchedBy(func(o client.StartWorkflowOptions) bool {
+func expectExecute(c *service.MockWorkflowClient, id, workflow string, in func(service.ProjectInput) bool) *gomock.Call {
+	return c.EXPECT().ExecuteWorkflow(gomock.Any(),
+		gomock.Cond(func(o client.StartWorkflowOptions) bool {
 			return o.ID == id && o.TaskQueue == service.TaskQueueProjects && o.WorkflowExecutionErrorWhenAlreadyStarted
 		}),
-		mock.MatchedBy(func(wf any) bool { return strings.HasSuffix(funcName(wf), workflow) }),
-		mock.MatchedBy(in))
+		gomock.Cond(func(wf any) bool { return strings.HasSuffix(funcName(wf), workflow) }),
+		gomock.Cond(in))
 }
 
 func anyInput(service.ProjectInput) bool { return true }
 
-func expectSignal(c *service.MockWorkflowClient, id, signal string) *service.MockWorkflowClient_SignalWorkflow_Call {
-	return c.EXPECT().SignalWorkflow(mock.Anything, id, "", signal, nil)
+func expectSignal(c *service.MockWorkflowClient, id, signal string) *gomock.Call {
+	return c.EXPECT().SignalWorkflow(gomock.Any(), id, "", signal, nil)
 }
 
 func TestRunner_Start_StartsWorkflowWithProjectIDAsWorkflowID(t *testing.T) {
 	r, c, _ := newRunner(t, true)
 	expectExecute(c, "p1", "ProjectWorkflow", func(in service.ProjectInput) bool {
 		return in.ProjectID == "p1" && in.Config.Deploy
-	}).Return(nil, nil).Once()
+	}).Return(nil, nil)
 	if err := r.Start("p1"); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestRunner_Start_StartsWorkflowWithProjectIDAsWorkflowID(t *testing.T) {
 
 func TestRunner_Start_AlreadyStartedMapsToErrAlreadyRunning(t *testing.T) {
 	r, c, _ := newRunner(t, false)
-	expectExecute(c, "p1", "ProjectWorkflow", anyInput).Return(nil, alreadyStarted()).Once()
+	expectExecute(c, "p1", "ProjectWorkflow", anyInput).Return(nil, alreadyStarted())
 	if err := r.Start("p1"); !errors.Is(err, service.ErrAlreadyRunning) {
 		t.Fatalf("err = %v", err)
 	}
@@ -88,13 +88,13 @@ func TestRunner_Approve_Guards(t *testing.T) {
 		t.Fatalf("unknown project: %v", err)
 	}
 	// rejected approvals above must not signal: the mock has no expectation yet, so a call would fail the test
-	expectSignal(c, "p1", service.SignalApprove).Return(nil).Once()
+	expectSignal(c, "p1", service.SignalApprove).Return(nil)
 	if err := r.Approve(ctx, "p1", "u1"); err != nil {
 		t.Fatal(err)
 	}
 
 	// the run ended or the server lost it
-	expectSignal(c, "p1", service.SignalApprove).Return(serviceerror.NewNotFound("workflow not found")).Once()
+	expectSignal(c, "p1", service.SignalApprove).Return(serviceerror.NewNotFound("workflow not found"))
 	if err := r.Approve(ctx, "p1", "u1"); !errors.Is(err, service.ErrNoPendingRun) {
 		t.Fatalf("no workflow: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestRunner_Approve_Guards(t *testing.T) {
 func TestRunner_Approve_Twice_IsHarmless(t *testing.T) {
 	r, c, st := newRunner(t, false)
 	st.Add(model.Project{ID: "p1", OwnerID: "u1", Status: model.StatusWaitingForApproval})
-	expectSignal(c, "p1", service.SignalApprove).Return(nil).Twice()
+	expectSignal(c, "p1", service.SignalApprove).Return(nil).Times(2)
 	for i := 0; i < 2; i++ {
 		if err := r.Approve(context.Background(), "p1", "u1"); err != nil {
 			t.Fatalf("approve #%d: %v", i+1, err)
@@ -141,7 +141,7 @@ func TestRunner_Redeploy_Refusals(t *testing.T) {
 func TestRunner_Redeploy_StartsRedeployWorkflow_AlreadyStartedIsErrAlreadyRunning(t *testing.T) {
 	r, c, st := newRunner(t, true)
 	st.Add(model.Project{ID: "r1", OwnerID: "u1", Status: model.StatusSuccess, CurrentStep: model.StepDeploying, RepoURL: "https://github.com/acme/x"})
-	expectExecute(c, "r1", "RedeployWorkflow", anyInput).Return(nil, nil).Once()
+	expectExecute(c, "r1", "RedeployWorkflow", anyInput).Return(nil, nil)
 	if err := r.Redeploy(context.Background(), "r1", "u1"); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestRunner_Redeploy_StartsRedeployWorkflow_AlreadyStartedIsErrAlreadyRunnin
 		t.Fatalf("the runner must not change state; the workflow's first activity does: %+v", p)
 	}
 
-	expectExecute(c, "r1", "RedeployWorkflow", anyInput).Return(nil, alreadyStarted()).Once()
+	expectExecute(c, "r1", "RedeployWorkflow", anyInput).Return(nil, alreadyStarted())
 	if err := r.Redeploy(context.Background(), "r1", "u1"); !errors.Is(err, service.ErrAlreadyRunning) {
 		t.Fatalf("err = %v", err)
 	}
@@ -158,15 +158,15 @@ func TestRunner_Redeploy_StartsRedeployWorkflow_AlreadyStartedIsErrAlreadyRunnin
 func TestRunner_SignalDeploy_MissingWorkflowIsIgnored(t *testing.T) {
 	r, c, _ := newRunner(t, true)
 	ctx := context.Background()
-	expectSignal(c, "p1", service.SignalDeployResult).Return(nil).Once()
+	expectSignal(c, "p1", service.SignalDeployResult).Return(nil)
 	if err := r.SignalDeploy(ctx, "p1", service.SignalDeployResult); err != nil {
 		t.Fatal(err)
 	}
-	expectSignal(c, "p1", service.SignalDeployResult).Return(serviceerror.NewNotFound("workflow not found")).Once()
+	expectSignal(c, "p1", service.SignalDeployResult).Return(serviceerror.NewNotFound("workflow not found"))
 	if err := r.SignalDeploy(ctx, "p1", service.SignalDeployResult); err != nil {
 		t.Fatalf("a finished workflow must be ignored, got %v", err)
 	}
-	expectSignal(c, "p1", service.SignalDeployResult).Return(errors.New("connection refused")).Once()
+	expectSignal(c, "p1", service.SignalDeployResult).Return(errors.New("connection refused"))
 	if err := r.SignalDeploy(ctx, "p1", service.SignalDeployResult); err == nil {
 		t.Fatal("other signal errors must be returned")
 	}

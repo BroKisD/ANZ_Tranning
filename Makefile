@@ -17,7 +17,7 @@ help:
 	@echo "  make test-race      Run unit tests with the race detector"
 	@echo "  make integration    Run integration tests (requires Docker)"
 	@echo "  make test-all       Run unit and integration tests"
-	@echo "  make mocks          Regenerate mockery mocks (needs mockery v3: go install github.com/vektra/mockery/v3@v3.9.2)"
+	@echo "  make mocks          Regenerate gomock mocks (needs mockgen: go install go.uber.org/mock/mockgen@v0.6.0)"
 	@echo "  make migrate-up     Apply database migrations"
 	@echo "  make migrate-status Show database migration status"
 	@echo "  make migrate-down   Roll migrations down to VERSION"
@@ -65,8 +65,10 @@ integration:
 
 test-all: test integration
 
+MOCK_IFACES := ProjectStore,IntegrationReader,RepoHost,CodeGenerator,SecretReader,Deployer,RunWatcher,MonitorStore,WorkflowClient,WorkflowDispatcher,GCPBinder,UserRepository
+
 mocks:
-	mockery
+	mockgen -destination=service/mocks_test.go -package=service -self_package=anz-training/service anz-training/service $(MOCK_IFACES)
 
 run:
 	$(GO) run . serve

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/temporal"
+	"go.uber.org/mock/gomock"
 
 	"anz-training/internal/testutil"
 	"anz-training/model"
@@ -36,7 +36,7 @@ func newActEnv(t *testing.T, secrets service.SecretReader) *actEnv {
 	t.Helper()
 	e := &actEnv{
 		t: t, store: testutil.NewMemStore(), ints: testutil.NewMemIntegrations(),
-		host: service.NewMockRepoHost(t), gen: service.NewMockCodeGenerator(t), dir: t.TempDir(), key: testutil.TestKey(5),
+		host: service.NewMockRepoHost(gomock.NewController(t)), gen: service.NewMockCodeGenerator(gomock.NewController(t)), dir: t.TempDir(), key: testutil.TestKey(5),
 	}
 	e.ints.Put(t, e.key, "u1", model.ProviderGitHub, actGH)
 	e.ints.Put(t, e.key, "u1", model.ProviderGCP, testutil.GCPCreds)
@@ -52,10 +52,10 @@ func (e *actEnv) withDeployer(d service.Deployer) {
 }
 
 // expectGenerate expects one generation for p1 that yields e.dir, followed by one cleanup.
-func (e *actEnv) expectGenerate(apiKey string) *mock.Call {
-	gen := e.gen.EXPECT().GenerateAndTest(mock.Anything, service.GenerateRequest{ProjectID: "p1", Prompt: "todo app", AnthropicAPIKey: apiKey}).
-		Return(e.dir, nil).Once()
-	e.gen.EXPECT().Cleanup("p1").Return(nil).Once()
+func (e *actEnv) expectGenerate(apiKey string) *gomock.Call {
+	gen := e.gen.EXPECT().GenerateAndTest(gomock.Any(), service.GenerateRequest{ProjectID: "p1", Prompt: "todo app", AnthropicAPIKey: apiKey}).
+		Return(e.dir, nil)
+	e.gen.EXPECT().Cleanup("p1").Return(nil)
 	return gen
 }
 
@@ -80,14 +80,14 @@ func TestActivities_ClaimProject_OnlyOnce(t *testing.T) {
 
 func TestActivities_PrepareAndCreateRepo_PreparesBeforeRepoInDeployMode(t *testing.T) {
 	e := newActEnv(t, nil)
-	fd := service.NewMockDeployer(t)
+	fd := service.NewMockDeployer(gomock.NewController(t))
 	e.withDeployer(fd)
 	name := service.ServiceName("My App", "p1")
-	prepare := fd.EXPECT().Prepare(mock.Anything, service.DeployTarget{ProjectID: "p1", ServiceName: name, RepoOwner: "acme", RepoName: name}).
-		Return(testutil.GCPCreds, nil).Once()
+	prepare := fd.EXPECT().Prepare(gomock.Any(), service.DeployTarget{ProjectID: "p1", ServiceName: name, RepoOwner: "acme", RepoName: name}).
+		Return(testutil.GCPCreds, nil)
 	// the repo is created with the deployer's creds, and only after Prepare
-	e.host.EXPECT().CreateRepo(mock.Anything, actGH, testutil.GCPCreds, "p1", "My App").
-		Return("https://github.com/acme/p1", nil).Once().NotBefore(prepare)
+	e.host.EXPECT().CreateRepo(gomock.Any(), actGH, testutil.GCPCreds, "p1", "My App").
+		Return("https://github.com/acme/p1", nil).After(prepare)
 
 	url, err := e.a.PrepareAndCreateRepo(context.Background(), service.CreateRepoInput{ProjectID: "p1", NoGCP: true, Deploy: true})
 	if err != nil {
@@ -100,8 +100,8 @@ func TestActivities_PrepareAndCreateRepo_PreparesBeforeRepoInDeployMode(t *testi
 
 func TestActivities_PrepareAndCreateRepo_PrepareFailure(t *testing.T) {
 	e := newActEnv(t, nil)
-	fd := service.NewMockDeployer(t)
-	fd.EXPECT().Prepare(mock.Anything, mock.Anything).Return(model.GCPCreds{}, errors.New("iam denied")).Once()
+	fd := service.NewMockDeployer(gomock.NewController(t))
+	fd.EXPECT().Prepare(gomock.Any(), gomock.Any()).Return(model.GCPCreds{}, errors.New("iam denied"))
 	e.withDeployer(fd) // CreateRepo has no expectation: creating the repo after a failed Prepare fails the test
 	_, err := e.a.PrepareAndCreateRepo(context.Background(), service.CreateRepoInput{ProjectID: "p1", NoGCP: true, Deploy: true})
 	if err == nil || !strings.Contains(err.Error(), "prepare") || !strings.Contains(err.Error(), "iam denied") {
@@ -111,7 +111,7 @@ func TestActivities_PrepareAndCreateRepo_PrepareFailure(t *testing.T) {
 
 func TestActivities_PrepareAndCreateRepo_UsersOwnGCPOutsideDeployMode(t *testing.T) {
 	e := newActEnv(t, nil)
-	e.host.EXPECT().CreateRepo(mock.Anything, actGH, testutil.GCPCreds, "p1", "My App").Return("https://github.com/acme/p1", nil).Once()
+	e.host.EXPECT().CreateRepo(gomock.Any(), actGH, testutil.GCPCreds, "p1", "My App").Return("https://github.com/acme/p1", nil)
 	if _, err := e.a.PrepareAndCreateRepo(context.Background(), service.CreateRepoInput{ProjectID: "p1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +136,8 @@ func TestActivities_GenerateAndOpenPR_HappyPath(t *testing.T) {
 	prepared(e)
 	generated := e.expectGenerate("") // exactly one cleanup is expected too
 	// the PR is pushed from the generated workspace, and only after generation
-	e.host.EXPECT().PushAndOpenPR(mock.Anything, e.dir, actGH, "https://github.com/acme/p1", "main").
-		Return("https://github.com/acme/p1/pull/1", nil).Once().NotBefore(generated)
+	e.host.EXPECT().PushAndOpenPR(gomock.Any(), e.dir, actGH, "https://github.com/acme/p1", "main").
+		Return("https://github.com/acme/p1/pull/1", nil).After(generated)
 	pr, err := e.a.GenerateAndOpenPR(context.Background(), service.GenerateInput{ProjectID: "p1"})
 	if err != nil {
 		t.Fatal(err)
@@ -153,13 +153,13 @@ func TestActivities_GenerateAndOpenPR_HappyPath(t *testing.T) {
 func TestActivities_GenerateAndOpenPR_BYOKKeyPassedToGenerator(t *testing.T) {
 	byok := testutil.GCPCreds
 	byok.AnthropicSecretRef = "projects/x/secrets/k/versions/1"
-	sr := service.NewMockSecretReader(t)
-	sr.EXPECT().GetSecret(mock.Anything, byok.AnthropicSecretRef).Return("sk-user-key", nil).Once()
+	sr := service.NewMockSecretReader(gomock.NewController(t))
+	sr.EXPECT().GetSecret(gomock.Any(), byok.AnthropicSecretRef).Return("sk-user-key", nil)
 	e := newActEnv(t, sr)
 	e.ints.Put(t, e.key, "u1", model.ProviderGCP, byok)
 	prepared(e)
 	e.expectGenerate("sk-user-key") // the generator must receive the key read from the secret
-	e.host.EXPECT().PushAndOpenPR(mock.Anything, e.dir, actGH, mock.Anything, "main").Return("https://github.com/acme/p1/pull/1", nil).Once()
+	e.host.EXPECT().PushAndOpenPR(gomock.Any(), e.dir, actGH, gomock.Any(), "main").Return("https://github.com/acme/p1/pull/1", nil)
 	if _, err := e.a.GenerateAndOpenPR(context.Background(), service.GenerateInput{ProjectID: "p1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestActivities_GenerateAndOpenPR_PushFailureStillCleansWorkspace(t *testing
 	e := newActEnv(t, nil)
 	prepared(e)
 	e.expectGenerate("")
-	e.host.EXPECT().PushAndOpenPR(mock.Anything, e.dir, actGH, mock.Anything, "main").Return("", errors.New("push rejected")).Once()
+	e.host.EXPECT().PushAndOpenPR(gomock.Any(), e.dir, actGH, gomock.Any(), "main").Return("", errors.New("push rejected"))
 	_, err := e.a.GenerateAndOpenPR(context.Background(), service.GenerateInput{ProjectID: "p1"})
 	if err == nil || !strings.Contains(err.Error(), "push rejected") {
 		t.Fatalf("err = %v", err)
@@ -191,8 +191,8 @@ func TestActivities_GenerateAndOpenPR_PushFailureStillCleansWorkspace(t *testing
 func TestActivities_GenerateAndOpenPR_GenerateFailureStillCleansWorkspace(t *testing.T) {
 	e := newActEnv(t, nil)
 	prepared(e)
-	e.gen.EXPECT().GenerateAndTest(mock.Anything, mock.Anything).Return("", errors.New("tests failed")).Once()
-	e.gen.EXPECT().Cleanup("p1").Return(nil).Once() // a half-written workspace must be cleaned
+	e.gen.EXPECT().GenerateAndTest(gomock.Any(), gomock.Any()).Return("", errors.New("tests failed"))
+	e.gen.EXPECT().Cleanup("p1").Return(nil) // a half-written workspace must be cleaned
 	_, err := e.a.GenerateAndOpenPR(context.Background(), service.GenerateInput{ProjectID: "p1"})
 	if err == nil || !strings.Contains(err.Error(), "tests failed") {
 		t.Fatalf("err = %v", err)
@@ -211,7 +211,7 @@ func TestActivities_MergePR_SetsMergedStepOnlyWhenStillMerging(t *testing.T) {
 	} {
 		e := newActEnv(t, nil)
 		readyToMerge(e, tc.from)
-		e.host.EXPECT().MergePR(mock.Anything, actGH, "https://github.com/acme/p1", "https://github.com/acme/p1/pull/1").Return(nil).Once()
+		e.host.EXPECT().MergePR(gomock.Any(), actGH, "https://github.com/acme/p1", "https://github.com/acme/p1/pull/1").Return(nil)
 		at, err := e.a.MergePR(context.Background(), "p1")
 		if err != nil {
 			t.Fatal(err)
@@ -227,7 +227,7 @@ func TestActivities_MergePR_SetsMergedStepOnlyWhenStillMerging(t *testing.T) {
 
 func TestActivities_MergePR_FailureIsReturned(t *testing.T) {
 	e := newActEnv(t, nil)
-	e.host.EXPECT().MergePR(mock.Anything, actGH, mock.Anything, mock.Anything).Return(errors.New("conflict")).Once()
+	e.host.EXPECT().MergePR(gomock.Any(), actGH, gomock.Any(), gomock.Any()).Return(errors.New("conflict"))
 	readyToMerge(e, model.StepMerging)
 	if _, err := e.a.MergePR(context.Background(), "p1"); err == nil || !strings.Contains(err.Error(), "merge pull request") {
 		t.Fatalf("err = %v", err)
@@ -246,7 +246,7 @@ func TestActivities_ClaimRedeploy_FromSuccessAndFailedAfterMerge(t *testing.T) {
 		{model.StatusFailed, model.StepMerged},
 	} {
 		e := newActEnv(t, nil)
-		e.withDeployer(service.NewMockDeployer(t))
+		e.withDeployer(service.NewMockDeployer(gomock.NewController(t)))
 		deployed(e, tc.status, tc.step)
 		ok, err := e.a.ClaimRedeploy(context.Background(), "p1")
 		if err != nil || !ok {
@@ -265,7 +265,7 @@ func TestActivities_ClaimRedeploy_Refusals(t *testing.T) {
 		"waiting for approval":    {model.StatusWaitingForApproval, model.StepTestsPassed},
 	} {
 		e := newActEnv(t, nil)
-		e.withDeployer(service.NewMockDeployer(t))
+		e.withDeployer(service.NewMockDeployer(gomock.NewController(t)))
 		deployed(e, tc.status, tc.step)
 		if ok, err := e.a.ClaimRedeploy(context.Background(), "p1"); err != nil || ok {
 			t.Fatalf("%s: claim = %v, %v; want false", name, ok, err)
@@ -278,10 +278,10 @@ func TestActivities_ClaimRedeploy_Refusals(t *testing.T) {
 
 func TestActivities_TriggerDeploy_UsesDeployer(t *testing.T) {
 	e := newActEnv(t, nil)
-	fd := service.NewMockDeployer(t)
+	fd := service.NewMockDeployer(gomock.NewController(t))
 	e.withDeployer(fd)
 	deployed(e, model.StatusDeploying, model.StepMerged)
-	fd.EXPECT().Trigger(mock.Anything, actGH, "https://github.com/acme/x").Return(nil).Once()
+	fd.EXPECT().Trigger(gomock.Any(), actGH, "https://github.com/acme/x").Return(nil)
 	at, err := e.a.TriggerDeploy(context.Background(), "p1")
 	if err != nil {
 		t.Fatal(err)
@@ -290,7 +290,7 @@ func TestActivities_TriggerDeploy_UsesDeployer(t *testing.T) {
 		t.Fatalf("triggeredAt = %v is not skew-adjusted", at)
 	}
 
-	fd.EXPECT().Trigger(mock.Anything, actGH, "https://github.com/acme/x").Return(errors.New("dispatch failed")).Once()
+	fd.EXPECT().Trigger(gomock.Any(), actGH, "https://github.com/acme/x").Return(errors.New("dispatch failed"))
 	if _, err := e.a.TriggerDeploy(context.Background(), "p1"); err == nil || !strings.Contains(err.Error(), "trigger deployment") {
 		t.Fatalf("err = %v", err)
 	}

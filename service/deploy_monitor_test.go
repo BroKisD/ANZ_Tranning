@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/mock"
+	"go.uber.org/mock/gomock"
 
 	"anz-training/model"
 	"anz-training/service"
@@ -25,10 +25,10 @@ type scriptedWatcher struct {
 }
 
 func newScripted(t *testing.T, results []service.DeployRun, errs ...error) *scriptedWatcher {
-	w := &scriptedWatcher{MockRunWatcher: service.NewMockRunWatcher(t)}
+	w := &scriptedWatcher{MockRunWatcher: service.NewMockRunWatcher(gomock.NewController(t))}
 	calls := 0
-	w.EXPECT().DeployRun(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
-		RunAndReturn(func(_ context.Context, _ model.GitHubCreds, _ string, since time.Time) (service.DeployRun, error) {
+	w.EXPECT().DeployRun(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ model.GitHubCreds, _ string, since time.Time) (service.DeployRun, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			i := min(calls, len(results)-1)
@@ -39,7 +39,7 @@ func newScripted(t *testing.T, results []service.DeployRun, errs ...error) *scri
 				err = errs[i]
 			}
 			return results[i], err
-		}).Maybe()
+		}).AnyTimes()
 	return w
 }
 
