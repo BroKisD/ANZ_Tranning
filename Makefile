@@ -3,7 +3,7 @@ BINARY := anz-training
 BINDIR := bin
 VERSION ?=
 
-.PHONY: help build clean fmt fmt-check vet test test-race integration test-all run migrate-up migrate-status migrate-down docker-build up down logs deps e2e
+.PHONY: help build clean fmt fmt-check vet test test-race integration test-all mocks run migrate-up migrate-status migrate-down docker-build up down logs deps e2e
 
 help:
 	@echo "Available targets:"
@@ -17,6 +17,7 @@ help:
 	@echo "  make test-race      Run unit tests with the race detector"
 	@echo "  make integration    Run integration tests (requires Docker)"
 	@echo "  make test-all       Run unit and integration tests"
+	@echo "  make mocks          Regenerate gomock mocks (needs mockgen: go install go.uber.org/mock/mockgen@v0.6.0)"
 	@echo "  make migrate-up     Apply database migrations"
 	@echo "  make migrate-status Show database migration status"
 	@echo "  make migrate-down   Roll migrations down to VERSION"
@@ -63,6 +64,15 @@ integration:
 	$(GO) test -v -tags=integration ./...
 
 test-all: test integration
+
+# gomock only for interfaces with several methods; one generated file per source file.
+MOCKGEN := mockgen -package=service -self_package=anz-training/service
+mocks:
+	$(MOCKGEN) -destination=service/ports_mock_test.go anz-training/service RepoHost,CodeGenerator
+	$(MOCKGEN) -destination=service/deploy_mock_test.go anz-training/service Deployer
+	$(MOCKGEN) -destination=service/user_mock_test.go anz-training/service UserRepository
+	$(MOCKGEN) -destination=service/temporal_runner_mock_test.go anz-training/service WorkflowClient
+	$(MOCKGEN) -destination=service/cloudrun_deployer_mock_test.go anz-training/service GCPBinder
 
 run:
 	$(GO) run . serve
