@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"anz-training/crypto"
 	"anz-training/database"
 	"anz-training/handler"
 	"anz-training/helper"
@@ -71,9 +72,9 @@ func serve() {
 	mux.HandleFunc("POST /users", helper.APIKeyMiddleware(secretKey, http.HandlerFunc(h.Create)).ServeHTTP)
 	mux.HandleFunc("GET /users", helper.APIKeyMiddleware(secretKey, http.HandlerFunc(h.Get)).ServeHTTP)
 
-	cipher, err := cipherFromEnv(context.Background(), os.Getenv, dialKMS)
+	masterKey, err := crypto.LoadMasterKey(os.Getenv("ENCRYPTION_MASTER_KEY"))
 	if err != nil {
-		log.Fatalf("credential encryption: %v", err)
+		log.Fatal(err)
 	}
 	store := repository.NewStore(database.DB)
 
@@ -155,21 +156,13 @@ func serve() {
 	api := func(h http.HandlerFunc) http.HandlerFunc {
 		return helper.APIKeyMiddleware(secretKey, h).ServeHTTP
 	}
-	ih := handler.NewIntegrationHandler(store, secrets, cipher, handler.HeaderUserID, gh.TokenOwner)
+	ih := handler.NewIntegrationHandler(store, secrets, masterKey, handler.HeaderUserID, gh.TokenOwner)
 	mux.HandleFunc("POST /api/integrations/github", api(ih.ConnectGitHub))
 	mux.HandleFunc("POST /api/integrations", api(ih.UpsertIntegration))
 	mux.HandleFunc("GET /api/integrations", api(ih.ListIntegrations))
 
-	kind, err := generatorKind(os.Getenv, demo || deploy)
-	if err != nil {
-		log.Fatal(err)
-	}
-	var gen service.CodeGenerator
-	if kind == "claude" {
-		gen = service.NewClaude(service.ClaudeConfig{
-			APIKey: os.Getenv("ANTHROPIC_API_KEY"), OAuthToken: os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"),
-		})
-	} else {
+	var gen service.CodeGenerator = service.NewClaude(service.ClaudeConfig{APIKey: os.Getenv("ANTHROPIC_API_KEY")})
+	if demo || deploy {
 		dg, err := service.NewDemoGenerator(service.DemoGeneratorConfig{TemplateURL: templateRepo})
 		if err != nil {
 			log.Fatalf("DEMO_TEMPLATE_REPO: %v", err)
@@ -188,7 +181,7 @@ func serve() {
 	defer tc.Close()
 	acts := &service.Activities{
 		Store: store, Integrations: store, GitHub: gh, Gen: gen,
-		Secrets: secretReader, Deployer: deployer, Cipher: cipher,
+		Secrets: secretReader, Deployer: deployer, MasterKey: masterKey,
 	}
 	if pollDeploys {
 		acts.Monitor = service.NewDeployMonitor(store, gh, service.DeployMonitorConfig{Timeout: deployTimeout})
@@ -238,7 +231,7 @@ func serve() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
-	<-cleaned // ErrServerClosed means shutdown started; wait for orchestrator cleanup
+	<-cleaned
 }
 
 func runMigrate(args []string) {
