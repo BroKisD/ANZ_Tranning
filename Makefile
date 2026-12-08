@@ -3,7 +3,7 @@ BINARY := anz-training
 BINDIR := bin
 VERSION ?=
 
-.PHONY: help build clean fmt fmt-check vet test test-race integration test-all mocks run migrate-up migrate-status migrate-down docker-build up down logs deps e2e
+.PHONY: help build clean fmt fmt-check vet test test-race integration test-all coverage mocks run migrate-up migrate-status migrate-down docker-build up down logs deps e2e
 
 help:
 	@echo "Available targets:"
@@ -17,6 +17,7 @@ help:
 	@echo "  make test-race      Run unit tests with the race detector"
 	@echo "  make integration    Run integration tests (requires Docker)"
 	@echo "  make test-all       Run unit and integration tests"
+	@echo "  make coverage       Run unit tests and write coverage.html (set OPEN=1 to open it)"
 	@echo "  make mocks          Regenerate gomock mocks (needs mockgen: go install go.uber.org/mock/mockgen@v0.6.0)"
 	@echo "  make migrate-up     Apply database migrations"
 	@echo "  make migrate-status Show database migration status"
@@ -64,6 +65,14 @@ integration:
 	$(GO) test -v -tags=integration ./...
 
 test-all: test integration
+
+# Unit-test coverage as an HTML report. Mocks and tests are *_test.go, so they are not counted.
+coverage:
+	$(GO) test -coverprofile=coverage.out ./...
+	$(GO) tool cover -html=coverage.out -o coverage.html
+	@$(GO) tool cover -func=coverage.out | tail -1
+	@echo "Report: coverage.html"
+	@if [ -n "$(OPEN)" ]; then xdg-open coverage.html >/dev/null 2>&1 || open coverage.html; fi
 
 # gomock only for interfaces with several methods; one generated file per source file.
 MOCKGEN := mockgen -package=service -self_package=anz-training/service

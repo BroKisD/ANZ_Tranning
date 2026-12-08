@@ -7,6 +7,9 @@ nothing is committed and nothing has to be set by hand on the Cloud Run service:
   required: GCP_PROJECT_ID GCP_REGION GCP_ARTIFACT_REPO GCP_WIF_PROVIDER GCP_SERVICE_ACCOUNT DEMO_TEMPLATE_REPO
             TEMPORAL_ADDRESS TEMPORAL_NAMESPACE   (Temporal Cloud endpoint and namespace)
 
+Optional: KMS_KEY_NAME (a Cloud KMS key; stored credentials are then envelope-encrypted). Passed through only when set,
+so a deploy without it behaves as before.
+
 ENCRYPTION_MASTER_KEY and TEMPORAL_API_KEY are read from the Secret Manager secrets of the same name
 (like the other secrets in service.yml); they are referenced, never copied.
 
@@ -21,6 +24,7 @@ import yaml
 
 REQUIRED = ["GCP_PROJECT_ID", "GCP_REGION", "GCP_ARTIFACT_REPO", "GCP_WIF_PROVIDER", "GCP_SERVICE_ACCOUNT", "DEMO_TEMPLATE_REPO",
             "TEMPORAL_ADDRESS", "TEMPORAL_NAMESPACE"]
+OPTIONAL = ["KMS_KEY_NAME"]  # added only when non-empty
 SECRET_REFS = ["ENCRYPTION_MASTER_KEY", "TEMPORAL_API_KEY"]  # Secret Manager secrets, latest version
 
 
@@ -34,9 +38,11 @@ def main(path):
     tmpl = doc["spec"]["template"]
     container = tmpl["spec"]["containers"][0]
 
-    names = REQUIRED + SECRET_REFS
-    env = [e for e in container.get("env", []) if e.get("name") not in names]
-    env += [{"name": k, "value": os.environ[k].strip()} for k in REQUIRED]
+    optional = [k for k in OPTIONAL if os.environ.get(k, "").strip()]
+    names = REQUIRED + optional + SECRET_REFS
+    # drop every managed name, optional ones included, so a removed KMS_KEY_NAME does not linger
+    env = [e for e in container.get("env", []) if e.get("name") not in REQUIRED + OPTIONAL + SECRET_REFS]
+    env += [{"name": k, "value": os.environ[k].strip()} for k in REQUIRED + optional]
     env += [{"name": k, "valueFrom": {"secretKeyRef": {"name": k, "key": "latest"}}} for k in SECRET_REFS]
     container["env"] = env
 

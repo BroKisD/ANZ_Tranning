@@ -10,6 +10,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.uber.org/mock/gomock"
 
+	"anz-training/crypto"
 	"anz-training/internal/testutil"
 	"anz-training/model"
 	"anz-training/service"
@@ -29,19 +30,19 @@ type actEnv struct {
 	host  *service.MockRepoHost
 	gen   *service.MockCodeGenerator
 	dir   string // the workspace the generator "produces"
-	key   []byte
+	key   crypto.Cipher
 }
 
 func newActEnv(t *testing.T, secrets service.SecretReader) *actEnv {
 	t.Helper()
 	e := &actEnv{
 		t: t, store: testutil.NewMemStore(), ints: testutil.NewMemIntegrations(),
-		host: service.NewMockRepoHost(gomock.NewController(t)), gen: service.NewMockCodeGenerator(gomock.NewController(t)), dir: t.TempDir(), key: testutil.TestKey(5),
+		host: service.NewMockRepoHost(gomock.NewController(t)), gen: service.NewMockCodeGenerator(gomock.NewController(t)), dir: t.TempDir(), key: testutil.NewCipher(testutil.TestKey(5)),
 	}
 	e.ints.Put(t, e.key, "u1", model.ProviderGitHub, actGH)
 	e.ints.Put(t, e.key, "u1", model.ProviderGCP, testutil.GCPCreds)
 	e.store.Add(model.Project{ID: "p1", OwnerID: "u1", Name: "My App", Prompt: "todo app", Status: model.StatusPending, CurrentStep: model.StepInitializing, BranchName: "main"})
-	e.a = &service.Activities{Store: e.store, Integrations: e.ints, GitHub: e.host, Gen: e.gen, Secrets: secrets, MasterKey: e.key}
+	e.a = &service.Activities{Store: e.store, Integrations: e.ints, GitHub: e.host, Gen: e.gen, Secrets: secrets, Cipher: e.key}
 	return e
 }
 

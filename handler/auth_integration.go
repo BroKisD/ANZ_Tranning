@@ -45,13 +45,13 @@ func HeaderUserID(r *http.Request) (string, error) {
 type IntegrationHandler struct {
 	store   IntegrationStore
 	secrets SecretStore // may be nil: BYOK then rejected
-	key     []byte
+	cipher  crypto.Cipher
 	userID  UserIDFunc
 	owner   OwnerResolver // may be nil: the token is then not verified and owner must be supplied
 }
 
-func NewIntegrationHandler(store IntegrationStore, secrets SecretStore, masterKey []byte, userID UserIDFunc, owner OwnerResolver) *IntegrationHandler {
-	return &IntegrationHandler{store: store, secrets: secrets, key: masterKey, userID: userID, owner: owner}
+func NewIntegrationHandler(store IntegrationStore, secrets SecretStore, cipher crypto.Cipher, userID UserIDFunc, owner OwnerResolver) *IntegrationHandler {
+	return &IntegrationHandler{store: store, secrets: secrets, cipher: cipher, userID: userID, owner: owner}
 }
 
 func (h *IntegrationHandler) save(ctx context.Context, userID, provider string, creds any) error {
@@ -59,7 +59,7 @@ func (h *IntegrationHandler) save(ctx context.Context, userID, provider string, 
 	if err != nil {
 		return err
 	}
-	enc, err := crypto.Encrypt(h.key, plain)
+	enc, err := h.cipher.Encrypt(ctx, plain, crypto.AAD(userID, provider))
 	if err != nil {
 		return err
 	}
@@ -177,7 +177,7 @@ func (h *IntegrationHandler) loadGCP(ctx context.Context, userID string) *model.
 	if err != nil {
 		return nil
 	}
-	plain, err := crypto.Decrypt(h.key, in.EncryptedCredentials)
+	plain, err := h.cipher.Decrypt(ctx, in.EncryptedCredentials, crypto.AAD(userID, model.ProviderGCP))
 	if err != nil {
 		return nil
 	}

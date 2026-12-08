@@ -8,6 +8,7 @@ import (
 
 	"go.temporal.io/sdk/temporal"
 
+	"anz-training/crypto"
 	"anz-training/model"
 )
 
@@ -25,7 +26,7 @@ type Activities struct {
 	Secrets      SecretReader // may be nil: BYOK projects then fail
 	Deployer     Deployer     // nil unless deploy mode
 	Monitor      *DeployMonitor
-	MasterKey    []byte
+	Cipher       crypto.Cipher
 	// Heartbeat reports liveness from long activities. Production sets it to
 	// activity.RecordHeartbeat; nil (unit tests) is a no-op.
 	Heartbeat func(ctx context.Context, details ...any)
@@ -95,11 +96,11 @@ func (a *Activities) keepAlive(ctx context.Context) (stop func()) {
 func (a *Activities) creds(ctx context.Context, ownerID string, noGCP bool) (model.GitHubCreds, model.GCPCreds, error) {
 	var gh model.GitHubCreds
 	var gcp model.GCPCreds
-	if err := loadIntegration(ctx, a.Integrations, a.MasterKey, ownerID, model.ProviderGitHub, &gh); err != nil {
+	if err := loadIntegration(ctx, a.Integrations, a.Cipher, ownerID, model.ProviderGitHub, &gh); err != nil {
 		return gh, gcp, err
 	}
 	if !noGCP {
-		if err := loadIntegration(ctx, a.Integrations, a.MasterKey, ownerID, model.ProviderGCP, &gcp); err != nil {
+		if err := loadIntegration(ctx, a.Integrations, a.Cipher, ownerID, model.ProviderGCP, &gcp); err != nil {
 			return gh, gcp, err
 		}
 	}

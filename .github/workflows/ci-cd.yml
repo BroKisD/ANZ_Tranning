@@ -85,6 +85,8 @@ jobs:
           DEMO_TEMPLATE_REPO: https://github.com/${{ github.repository }}
           TEMPORAL_ADDRESS: ${{ secrets.TEMPORAL_ADDRESS }}
           TEMPORAL_NAMESPACE: ${{ secrets.TEMPORAL_NAMESPACE }}
+          # optional: a Cloud KMS key name (a repository *variable*, not a secret). Empty keeps the master-key scheme.
+          KMS_KEY_NAME: ${{ vars.KMS_KEY_NAME }}
         run: |
           sed -i "s|image:.*|image: $IMAGE_BASE:${{ github.sha }}|g" service.yml
           pip install --quiet pyyaml

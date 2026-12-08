@@ -157,7 +157,7 @@ func TestLive_Deploy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := testutil.TestKey(5)
+	key := testutil.NewCipher(testutil.TestKey(5))
 	store := testutil.NewMemStore()
 	ints := testutil.NewMemIntegrations()
 	ints.Put(t, key, "u1", model.ProviderGitHub, model.GitHubCreds{Owner: owner, Token: token})
@@ -172,7 +172,7 @@ func TestLive_Deploy(t *testing.T) {
 	}
 	defer tc.Close()
 	stopWorkers, err := service.StartWorkers(tc, &service.Activities{
-		Store: store, Integrations: ints, GitHub: gh, Gen: gen, Deployer: deployer, MasterKey: key,
+		Store: store, Integrations: ints, GitHub: gh, Gen: gen, Deployer: deployer, Cipher: key,
 	}, 0)
 	if err != nil {
 		t.Fatal(err)

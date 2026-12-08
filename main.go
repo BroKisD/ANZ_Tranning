@@ -11,7 +11,6 @@ import (
 	"syscall"
 	"time"
 
-	"anz-training/crypto"
 	"anz-training/database"
 	"anz-training/handler"
 	"anz-training/helper"
@@ -72,9 +71,9 @@ func serve() {
 	mux.HandleFunc("POST /users", helper.APIKeyMiddleware(secretKey, http.HandlerFunc(h.Create)).ServeHTTP)
 	mux.HandleFunc("GET /users", helper.APIKeyMiddleware(secretKey, http.HandlerFunc(h.Get)).ServeHTTP)
 
-	masterKey, err := crypto.LoadMasterKey(os.Getenv("ENCRYPTION_MASTER_KEY"))
+	cipher, err := cipherFromEnv(context.Background(), os.Getenv, dialKMS)
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("credential encryption: %v", err)
 	}
 	store := repository.NewStore(database.DB)
 
@@ -156,7 +155,7 @@ func serve() {
 	api := func(h http.HandlerFunc) http.HandlerFunc {
 		return helper.APIKeyMiddleware(secretKey, h).ServeHTTP
 	}
-	ih := handler.NewIntegrationHandler(store, secrets, masterKey, handler.HeaderUserID, gh.TokenOwner)
+	ih := handler.NewIntegrationHandler(store, secrets, cipher, handler.HeaderUserID, gh.TokenOwner)
 	mux.HandleFunc("POST /api/integrations/github", api(ih.ConnectGitHub))
 	mux.HandleFunc("POST /api/integrations", api(ih.UpsertIntegration))
 	mux.HandleFunc("GET /api/integrations", api(ih.ListIntegrations))
@@ -181,7 +180,7 @@ func serve() {
 	defer tc.Close()
 	acts := &service.Activities{
 		Store: store, Integrations: store, GitHub: gh, Gen: gen,
-		Secrets: secretReader, Deployer: deployer, MasterKey: masterKey,
+		Secrets: secretReader, Deployer: deployer, Cipher: cipher,
 	}
 	if pollDeploys {
 		acts.Monitor = service.NewDeployMonitor(store, gh, service.DeployMonitorConfig{Timeout: deployTimeout})

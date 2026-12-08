@@ -98,6 +98,39 @@ values if one is empty.
 `ENCRYPTION_MASTER_KEY` (64 hex characters, `openssl rand -hex 32`; console works) and let the runtime service account
 read it (`Secret Manager Secret Accessor`). Keep the value: changing it makes stored GitHub tokens unreadable.
 
+### Encrypting stored tokens with Cloud KMS (envelope encryption)
+
+Set `KMS_KEY_NAME` to a Cloud KMS key and the service stops using one shared key. Each stored credential gets its own
+random data key (DEK); KMS wraps the DEK with a key that never leaves KMS (the KEK). The stored value looks like
+`v2.<kms key>.<wrapped DEK>.<ciphertext>`. The user ID and provider are bound into it, so a value copied into another
+row fails to decrypt.
+
+```
+gcloud services enable cloudkms.googleapis.com
+gcloud kms keyrings create anz-keys --location=<region>
+gcloud kms keys create pat-kek --keyring=anz-keys --location=<region> --purpose=encryption \
+  --rotation-period=90d --next-rotation-time=$(date -u -d '+90 days' +%Y-%m-%dT%H:%M:%SZ)
+gcloud kms keys add-iam-policy-binding pat-kek --keyring=anz-keys --location=<region> \
+  --member=serviceAccount:<runtime-sa> --role=roles/cloudkms.cryptoKeyEncrypterDecrypter
+```
+
+Then set `KMS_KEY_NAME` to the key's full resource name:
+`projects/<project id>/locations/<region>/keyRings/anz-keys/cryptoKeys/pat-kek`
+(`gcloud kms keys describe pat-kek --keyring=anz-keys --location=<region> --format='value(name)'` prints it; the
+`/cryptoKeyVersions/N` suffix must **not** be included).
+
+- **CI/CD:** add it as a GitHub *repository variable* (Settings -> Secrets and variables -> Actions -> **Variables**).
+  It is a resource name, not a secret. `ci-cd.yml` passes it to `scripts/render-service.py`, which puts it on the
+  Cloud Run service. Leave the variable unset and the deploy keeps using `ENCRYPTION_MASTER_KEY` as before.
+- **Local:** put `KMS_KEY_NAME` in `.env` (needs `gcloud auth application-default login` with access to the key).
+- **IAM:** the role goes to the Cloud Run **runtime** service account, not the WIF deployer account.
+
+- **Existing tokens keep working.** Values without the `v2.` prefix are still read with `ENCRYPTION_MASTER_KEY`, so keep
+  that secret while old rows exist. New and updated credentials are written as `v2`. Without `KMS_KEY_NAME` nothing changes.
+- **Rotation.** KMS adds key versions on schedule; old values still unwrap. Each value records which key wrapped it, so
+  moving to a different key later means re-wrapping the stored DEKs, not re-encrypting the tokens.
+- **Never destroy a key version that wraps stored values:** they become unreadable.
+
 `DEMO_TEMPLATE_REPO` is the repo itself (`github.context.repository`). The step fails with the list of missing
 secrets if one is absent. It also pins one always-on instance (min = max = 1, CPU not throttled).
 

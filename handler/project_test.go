@@ -73,8 +73,8 @@ func newProjAPI(t *testing.T, withIntegrations bool) *projAPI {
 	ms := testutil.NewMemStore()
 	mi := testutil.NewMemIntegrations()
 	if withIntegrations {
-		mi.Put(t, testutil.TestKey(5), "u1", model.ProviderGitHub, model.GitHubCreds{Owner: "acme", Token: "ghp_x"})
-		mi.Put(t, testutil.TestKey(5), "u1", model.ProviderGCP, testutil.GCPCreds)
+		mi.Put(t, testutil.NewCipher(testutil.TestKey(5)), "u1", model.ProviderGitHub, model.GitHubCreds{Owner: "acme", Token: "ghp_x"})
+		mi.Put(t, testutil.NewCipher(testutil.TestKey(5)), "u1", model.ProviderGCP, testutil.GCPCreds)
 	}
 	a := &projAPI{store: &projStore{ms, mi}, runner: &fakeRunner{}}
 	a.srv = newProjectServer(t, a.store, a.runner)

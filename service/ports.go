@@ -69,7 +69,7 @@ type configError struct{ error }
 func (e configError) Unwrap() error { return e.error }
 
 // loadIntegration decrypts the owner's integration for provider into `into`.
-func loadIntegration(ctx context.Context, in IntegrationReader, masterKey []byte, ownerID, provider string, into any) error {
+func loadIntegration(ctx context.Context, in IntegrationReader, cipher crypto.Cipher, ownerID, provider string, into any) error {
 	rec, err := in.GetIntegration(ctx, ownerID, provider)
 	if errors.Is(err, model.ErrNotFound) {
 		return configError{fmt.Errorf("%s integration is not configured", provider)}
@@ -77,7 +77,7 @@ func loadIntegration(ctx context.Context, in IntegrationReader, masterKey []byte
 	if err != nil {
 		return fmt.Errorf("load %s integration: %w", provider, err)
 	}
-	plain, err := crypto.Decrypt(masterKey, rec.EncryptedCredentials)
+	plain, err := cipher.Decrypt(ctx, rec.EncryptedCredentials, crypto.AAD(ownerID, provider))
 	if err != nil {
 		return configError{fmt.Errorf("decrypt %s integration: %w", provider, err)}
 	}

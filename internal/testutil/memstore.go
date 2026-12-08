@@ -108,10 +108,10 @@ func (m *MemIntegrations) GetIntegration(_ context.Context, u, p string) (*model
 	return &r, nil
 }
 
-func (m *MemIntegrations) Put(t *testing.T, key []byte, user, provider string, creds any) {
+func (m *MemIntegrations) Put(t *testing.T, c crypto.Cipher, user, provider string, creds any) {
 	t.Helper()
 	plain, _ := json.Marshal(creds)
-	enc, err := crypto.Encrypt(key, plain)
+	enc, err := c.Encrypt(context.Background(), plain, crypto.AAD(user, provider))
 	if err != nil {
 		t.Fatal(err)
 	}
