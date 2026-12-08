@@ -171,7 +171,8 @@ func ServiceName(projectName, projectID string) string {
 		slug = "app-" + slug
 		slug = strings.TrimRight(slug, "-")
 	}
-	id := strings.ReplaceAll(strings.ToLower(projectID), "-", "")
+	// the id prefix would otherwise take the characters that keep two names apart
+	id := strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(projectID, helper.ProjectIDPrefix)), "-", "")
 	if len(id) > 8 {
 		id = id[:8]
 	}

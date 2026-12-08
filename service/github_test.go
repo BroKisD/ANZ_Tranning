@@ -228,6 +228,12 @@ func TestGitHub_ServiceName(t *testing.T) {
 			t.Errorf("ServiceName(%q) = %q, want %q", in, got, want)
 		}
 	}
+	// the id prefix must not eat the 8 characters that keep names unique
+	for _, id := range []string{"1234abcd-ffff-4000-8000-000000000000", "project-1234abcd-ffff-4000-8000-000000000000"} {
+		if got := service.ServiceName("My App", id); got != "my-app-1234abcd" {
+			t.Errorf("ServiceName(My App, %q) = %q, want my-app-1234abcd", id, got)
+		}
+	}
 	long := service.ServiceName(strings.Repeat("a", 200), "1234abcd-0000")
 	if len(long) > 63 {
 		t.Errorf("name too long: %d", len(long))

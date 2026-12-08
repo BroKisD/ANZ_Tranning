@@ -94,7 +94,7 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := &model.Project{
-		ID: helper.NewID(), OwnerID: userID, Name: req.Name, Prompt: req.Prompt,
+		ID: helper.NewProjectID(), OwnerID: userID, Name: req.Name, Prompt: req.Prompt,
 		Status: model.StatusPending, CurrentStep: model.StepInitializing, BranchName: "main",
 	}
 	if err := h.store.CreateProject(r.Context(), p); err != nil {

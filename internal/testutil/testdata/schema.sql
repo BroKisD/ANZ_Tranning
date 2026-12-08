@@ -19,7 +19,7 @@ CREATE TABLE user_integrations (
 
 
 CREATE TABLE projects (
-    id VARCHAR(36) PRIMARY KEY,
+    id VARCHAR(64) PRIMARY KEY,
     owner_id VARCHAR(36) NOT NULL,
     name VARCHAR(255),
     prompt TEXT NOT NULL,
