@@ -16,8 +16,8 @@ import (
 
 const (
 	defaultWorkspaceRoot   = "/tmp/workspaces"
-	defaultMaxAttempts     = 3
-	defaultGenerateTimeout = 10 * time.Minute
+	defaultMaxAttempts     = 2
+	defaultGenerateTimeout = 5 * time.Minute
 	defaultCheckTimeout    = 5 * time.Minute
 	maxPromptLen           = 10000
 	outputTailBytes        = 12 * 1024
@@ -46,6 +46,7 @@ type ClaudeConfig struct {
 	Binary          string        // claude CLI (default "claude")
 	WorkspaceRoot   string        // default /tmp/workspaces
 	APIKey          string        // platform key, used when the request has no BYOK key
+	OAuthToken      string        // CLAUDE_CODE_OAUTH_TOKEN of the platform's Claude subscription; used only when no API key applies
 	GenerateTimeout time.Duration // hard limit per `claude -p` run
 	CheckTimeout    time.Duration // hard limit per lint+test run
 	MaxAttempts     int           // lint/test runs before giving up (default 3)
@@ -128,20 +129,32 @@ func (c *Claude) GenerateAndTest(ctx context.Context, req GenerateRequest) (dir 
 	if key == "" {
 		key = c.cfg.APIKey
 	}
-	env := c.sandboxEnv(home, key)
+	token := ""
+	if key == "" {
+		token = c.cfg.OAuthToken
+	}
+	secrets := []string{key, token}
+	env := c.sandboxEnv(home, key, token)
+	checkEnv := c.sandboxEnv(home, "", "") // go vet/test never need the credentials: generated code must not see them
 	prompt := buildPrompt(req.Prompt, "")
 
-	if _, err := c.run(ctx, c.cfg.GenerateTimeout, dir, env, key, c.cfg.Binary, "-p", prompt, "--dangerously-skip-permissions"); err != nil {
-		return "", fmt.Errorf("claude generate: %w", err)
+	if out, err := c.run(ctx, c.cfg.GenerateTimeout, dir, env, secrets, c.cfg.Binary, "-p", prompt, "--dangerously-skip-permissions"); err != nil {
+		return "", fmt.Errorf("claude generate: %w%s", err, cliDetail(out))
 	}
 
 	var lastOutput string
 	for attempt := 1; attempt <= c.cfg.MaxAttempts; attempt++ {
-		ok, out, err := c.check(ctx, dir, env, key)
+		ok, out, err := c.check(ctx, dir, checkEnv, secrets)
 		if err != nil {
 			return "", err
 		}
 		if ok {
+			// the CLI holds the credentials, so it could have written one into a file that git add -A would push
+			if leaked, err := findSecret(dir, secrets); err != nil {
+				return "", err
+			} else if leaked != "" {
+				return "", fmt.Errorf("generated file %s contains a platform credential; refusing to push it", leaked)
+			}
 			return dir, nil
 		}
 		lastOutput = out
@@ -149,8 +162,8 @@ func (c *Claude) GenerateAndTest(ctx context.Context, req GenerateRequest) (dir 
 			break
 		}
 		fix := buildPrompt(req.Prompt, out)
-		if _, err := c.run(ctx, c.cfg.GenerateTimeout, dir, env, key, c.cfg.Binary, "-p", fix, "--dangerously-skip-permissions"); err != nil {
-			return "", fmt.Errorf("claude fix (attempt %d): %w", attempt, err)
+		if out, err := c.run(ctx, c.cfg.GenerateTimeout, dir, env, secrets, c.cfg.Binary, "-p", fix, "--dangerously-skip-permissions"); err != nil {
+			return "", fmt.Errorf("claude fix (attempt %d): %w%s", attempt, err, cliDetail(out))
 		}
 	}
 	return "", &GenerationError{Attempts: c.cfg.MaxAttempts, Output: lastOutput}
@@ -161,7 +174,8 @@ Hard requirements:
 - The app is an HTTP server that listens on 0.0.0.0 on the port in the PORT environment variable (default 8080).
 - Provide a Dockerfile in the project root that builds and runs the app on Cloud Run (EXPOSE 8080, run as a non-root user, no secrets baked in).
 - The app must be stateless (Cloud Run): no local disk persistence, no background daemons.
-- Include automated tests. For Go: "go vet ./..." and "go test ./..." must pass. For Node: "npm test" must pass. Prefer Go and its standard library unless the request says otherwise.
+- Include automated tests. For Go: "go vet ./..." and "go test ./..." must pass. For Node: "npm test" must pass.
+- Keep the app tiny: Go standard library only, no external dependencies. Exactly one main.go and one main_test.go, about 100 lines in total, at most 2 or 3 HTTP endpoints, and no database, authentication or background work. If the request asks for more, build the simplest version of it.
 - Only create and edit files inside the current directory. Do not touch .github/. Never read or write secrets, credentials or files outside this directory, and never call cloud metadata endpoints.`
 
 func buildPrompt(userPrompt, failure string) string {
@@ -180,7 +194,7 @@ func buildPrompt(userPrompt, failure string) string {
 
 // sandboxEnv is a scrubbed environment: the server's own secrets (DB password,
 // master key, GitHub tokens, ...) must never reach generated code.
-func (c *Claude) sandboxEnv(home, apiKey string) []string {
+func (c *Claude) sandboxEnv(home, apiKey, oauthToken string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
@@ -199,12 +213,15 @@ func (c *Claude) sandboxEnv(home, apiKey string) []string {
 	if apiKey != "" {
 		env = append(env, "ANTHROPIC_API_KEY="+apiKey)
 	}
+	if oauthToken != "" {
+		env = append(env, "CLAUDE_CODE_OAUTH_TOKEN="+oauthToken)
+	}
 	return env
 }
 
 // check runs the stack's lint+tests. ok=false means the code is bad (output is
 // fed back to Claude); err is reserved for context cancellation.
-func (c *Claude) check(ctx context.Context, dir string, env []string, secret string) (ok bool, output string, err error) {
+func (c *Claude) check(ctx context.Context, dir string, env []string, secrets []string) (ok bool, output string, err error) {
 	if _, statErr := os.Stat(filepath.Join(dir, "Dockerfile")); statErr != nil {
 		return false, "Dockerfile is missing from the project root.", nil
 	}
@@ -217,7 +234,7 @@ func (c *Claude) check(ctx context.Context, dir string, env []string, secret str
 	default:
 		return false, "No go.mod or package.json found: create a Go module or a Node project with tests.", nil
 	}
-	out, runErr := c.run(ctx, c.cfg.CheckTimeout, dir, env, secret, "sh", "-c", script)
+	out, runErr := c.run(ctx, c.cfg.CheckTimeout, dir, env, secrets, "sh", "-c", script)
 	if runErr == nil {
 		return true, out, nil
 	}
@@ -231,7 +248,7 @@ func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // run executes a command with a hard timeout in its own process group (so a
 // timeout kills any children too) and returns its redacted output tail.
-func (c *Claude) run(parent context.Context, timeout time.Duration, dir string, env []string, secret, name string, args ...string) (string, error) {
+func (c *Claude) run(parent context.Context, timeout time.Duration, dir string, env []string, secrets []string, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
@@ -246,8 +263,10 @@ func (c *Claude) run(parent context.Context, timeout time.Duration, dir string, 
 
 	err := cmd.Run()
 	out := tail.String()
-	if secret != "" {
-		out = strings.ReplaceAll(out, secret, "***")
+	for _, secret := range secrets {
+		if secret != "" {
+			out = strings.ReplaceAll(out, secret, "***")
+		}
 	}
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
@@ -282,4 +301,53 @@ func (t *tailBuffer) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return string(t.buf)
+}
+
+// cliDetail is the end of the CLI's (already redacted) output, so a bad or expired token shows up in the
+// project's error instead of just "exit status 1".
+func cliDetail(out string) string {
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return ""
+	}
+	const max = 500
+	if len(out) > max {
+		out = out[len(out)-max:]
+	}
+	return ": " + out
+}
+
+// maxScanFile bounds how much of one generated file is searched for a secret.
+const maxScanFile = 4 << 20
+
+// findSecret returns the relative path of the first regular file under dir (outside .git) that contains a
+// non-empty secret, or "" if none does.
+func findSecret(dir string, secrets []string) (string, error) {
+	var found string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if info, err := d.Info(); err != nil || info.Size() > maxScanFile {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, secret := range secrets {
+			if secret != "" && strings.Contains(string(b), secret) {
+				found, _ = filepath.Rel(dir, path)
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	return found, err
 }

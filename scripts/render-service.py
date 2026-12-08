@@ -7,6 +7,10 @@ nothing is committed and nothing has to be set by hand on the Cloud Run service:
   required: GCP_PROJECT_ID GCP_REGION GCP_ARTIFACT_REPO GCP_WIF_PROVIDER GCP_SERVICE_ACCOUNT DEMO_TEMPLATE_REPO
             TEMPORAL_ADDRESS TEMPORAL_NAMESPACE   (Temporal Cloud endpoint and namespace)
 
+Optional: GENERATOR=claude (real Claude generation). It adds GENERATOR, a reference to the Secret Manager secret
+CLAUDE_CODE_OAUTH_TOKEN, and a bigger service (2 CPU, 4Gi: generated files live in memory-backed /tmp). Without it
+none of that is added, so a deploy that does not use it never needs the secret.
+
 Optional: KMS_KEY_NAME (a Cloud KMS key; stored credentials are then envelope-encrypted). Passed through only when set,
 so a deploy without it behaves as before.
 
@@ -26,6 +30,8 @@ REQUIRED = ["GCP_PROJECT_ID", "GCP_REGION", "GCP_ARTIFACT_REPO", "GCP_WIF_PROVID
             "TEMPORAL_ADDRESS", "TEMPORAL_NAMESPACE"]
 OPTIONAL = ["KMS_KEY_NAME"]  # added only when non-empty
 SECRET_REFS = ["ENCRYPTION_MASTER_KEY", "TEMPORAL_API_KEY"]  # Secret Manager secrets, latest version
+CLAUDE_SECRET = "CLAUDE_CODE_OAUTH_TOKEN"  # a Secret Manager secret, referenced only when GENERATOR=claude
+CLAUDE_LIMITS = {"cpu": "2", "memory": "4Gi"}
 
 
 def main(path):
@@ -41,9 +47,20 @@ def main(path):
     optional = [k for k in OPTIONAL if os.environ.get(k, "").strip()]
     names = REQUIRED + optional + SECRET_REFS
     # drop every managed name, optional ones included, so a removed KMS_KEY_NAME does not linger
-    env = [e for e in container.get("env", []) if e.get("name") not in REQUIRED + OPTIONAL + SECRET_REFS]
+    generator = os.environ.get("GENERATOR", "").strip()
+    if generator not in ("", "claude", "demo"):
+        # a typo would otherwise be dropped silently and the deploy would quietly keep the template clone
+        sys.exit("GENERATOR must be 'claude' or 'demo' (or unset), got %r" % generator)
+    claude = generator == "claude"
+    managed = REQUIRED + OPTIONAL + SECRET_REFS + ["GENERATOR", CLAUDE_SECRET]
+    env = [e for e in container.get("env", []) if e.get("name") not in managed]
     env += [{"name": k, "value": os.environ[k].strip()} for k in REQUIRED + optional]
     env += [{"name": k, "valueFrom": {"secretKeyRef": {"name": k, "key": "latest"}}} for k in SECRET_REFS]
+    if claude:
+        env.append({"name": "GENERATOR", "value": "claude"})
+        env.append({"name": CLAUDE_SECRET, "valueFrom": {"secretKeyRef": {"name": CLAUDE_SECRET, "key": "latest"}}})
+        container.setdefault("resources", {}).setdefault("limits", {}).update(CLAUDE_LIMITS)
+        names = names + ["GENERATOR", CLAUDE_SECRET]
     container["env"] = env
 
     ann = tmpl.setdefault("metadata", {}).setdefault("annotations", {})

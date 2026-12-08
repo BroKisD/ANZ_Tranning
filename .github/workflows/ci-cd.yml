@@ -87,6 +87,8 @@ jobs:
           TEMPORAL_NAMESPACE: ${{ secrets.TEMPORAL_NAMESPACE }}
           # optional: a Cloud KMS key name (a repository *variable*, not a secret). Empty keeps the master-key scheme.
           KMS_KEY_NAME: ${{ vars.KMS_KEY_NAME }}
+          # optional: "claude" turns on real Claude generation (needs the CLAUDE_CODE_OAUTH_TOKEN secret in Secret Manager)
+          GENERATOR: ${{ vars.GENERATOR }}
         run: |
           sed -i "s|image:.*|image: $IMAGE_BASE:${{ github.sha }}|g" service.yml
           pip install --quiet pyyaml

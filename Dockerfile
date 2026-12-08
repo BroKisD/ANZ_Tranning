@@ -21,6 +21,14 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --create-home --uid 10001 app
 
+# Real Claude generation (GENERATOR=claude): the platform runs the `claude` CLI, then
+# `go vet` and `go test` on what it wrote. The CLI needs Node >= 22 (Debian 12's apt
+# nodejs is 18), so Node comes from the official image; the Go toolchain from the build stage.
+COPY --from=node:22-bookworm-slim /usr/local/ /usr/local/
+COPY --from=builder /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:${PATH}"
+RUN npm install -g @anthropic-ai/claude-code && npm cache clean --force
+
 COPY --from=builder /app /app
 
 USER app

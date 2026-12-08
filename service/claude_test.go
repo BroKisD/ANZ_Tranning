@@ -173,7 +173,7 @@ func TestClaude_SelfCorrectionLoop(t *testing.T) {
 }
 
 func TestClaude_GivesUpAfterMaxAttempts(t *testing.T) {
-	e := newClaudeEnv(t, shGoMod+shMain+shDockerfile+shBadTest)
+	e := newClaudeEnv(t, shGoMod+shMain+shDockerfile+shBadTest, func(c *service.ClaudeConfig) { c.MaxAttempts = 3 })
 	dir, err := e.claude.GenerateAndTest(context.Background(), req("proj-3"))
 	var ge *service.GenerationError
 	if !errors.As(err, &ge) {
@@ -221,9 +221,11 @@ func TestClaude_SandboxEnvAndBYOK(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "ambient-key")
 
 	// project whose test fails and prints the API key it sees
-	leak := "cat > main_test.go <<'FILE_END'\n" +
+	// claude writes the key it was given into a file; the failing test prints that file
+	leak := "printf '%s' \"$ANTHROPIC_API_KEY\" > key.txt\n" +
+		"cat > main_test.go <<'FILE_END'\n" +
 		"package main\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" +
-		"func TestAdd(t *testing.T) { t.Fatalf(\"key=%s\", os.Getenv(\"ANTHROPIC_API_KEY\")) }\n" +
+		"func TestAdd(t *testing.T) { b, _ := os.ReadFile(\"key.txt\"); t.Fatalf(\"key=%s\", b) }\n" +
 		"FILE_END\n"
 	e := newClaudeEnv(t, shGoMod+shMain+shDockerfile+leak, func(c *service.ClaudeConfig) { c.APIKey = "platform-key" })
 	r := req("proj-6")
@@ -339,5 +341,141 @@ func TestClaude_RerunStartsFromCleanWorkspace(t *testing.T) {
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatal("stale files from a previous run survived")
+	}
+}
+
+// shTokenTest: claude writes the token it was given into leak.txt, and the failing test prints that file.
+const shTokenTest = "printf '%s' \"$CLAUDE_CODE_OAUTH_TOKEN\" > leak.txt\n" +
+	"cat > main_test.go <<'FILE_END'\n" +
+	"package main\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" +
+	"func TestAdd(t *testing.T) { b, _ := os.ReadFile(\"leak.txt\"); t.Fatalf(\"token=%s\", b) }\n" +
+	"FILE_END\n"
+
+// shEnvTest: the failing test prints the OAuth token from its own environment.
+const shEnvTest = "cat > main_test.go <<'FILE_END'\n" +
+	"package main\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" +
+	"func TestAdd(t *testing.T) { t.Fatalf(\"token=%s|\", os.Getenv(\"CLAUDE_CODE_OAUTH_TOKEN\")) }\n" +
+	"FILE_END\n"
+
+func TestClaude_OAuthTokenUsedWhenNoAPIKey(t *testing.T) {
+	e := newClaudeEnv(t, shGoMod+shMain+shGoodTest+shDockerfile, func(c *service.ClaudeConfig) { c.OAuthToken = "oauth-SECRET" })
+	if _, err := e.claude.GenerateAndTest(context.Background(), req("proj-oa1")); err != nil {
+		t.Fatal(err)
+	}
+	env := e.read("1.env")
+	if !strings.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN=oauth-SECRET") {
+		t.Fatalf("OAuth token not provided to claude:\n%s", env)
+	}
+	if strings.Contains(env, "ANTHROPIC_API_KEY=") {
+		t.Fatal("no API key was configured, but ANTHROPIC_API_KEY is set")
+	}
+}
+
+func TestClaude_APIKeyWinsOverOAuthToken(t *testing.T) {
+	e := newClaudeEnv(t, shGoMod+shMain+shGoodTest+shDockerfile, func(c *service.ClaudeConfig) { c.OAuthToken = "oauth-SECRET" })
+	r := req("proj-oa2")
+	r.AnthropicAPIKey = "sk-ant-BYOK"
+	if _, err := e.claude.GenerateAndTest(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	env := e.read("1.env")
+	if !strings.Contains(env, "ANTHROPIC_API_KEY=sk-ant-BYOK") {
+		t.Fatalf("BYOK key not provided:\n%s", env)
+	}
+	if strings.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN") {
+		t.Fatal("OAuth token passed although an API key is in use")
+	}
+}
+
+func TestClaude_OAuthTokenRedacted(t *testing.T) {
+	e := newClaudeEnv(t, shGoMod+shMain+shTokenTest+shDockerfile, func(c *service.ClaudeConfig) { c.OAuthToken = "oauth-SECRET" })
+	_, err := e.claude.GenerateAndTest(context.Background(), req("proj-oa3"))
+	var ge *service.GenerationError
+	if !errors.As(err, &ge) {
+		t.Fatalf("got %v", err)
+	}
+	if strings.Contains(ge.Output, "oauth-SECRET") || !strings.Contains(ge.Output, "token=***") {
+		t.Fatalf("OAuth token not redacted from check output: %s", ge.Output)
+	}
+	if strings.Contains(e.read("2.prompt"), "oauth-SECRET") {
+		t.Fatal("OAuth token leaked into the fix prompt")
+	}
+}
+
+func TestClaude_PromptKeepsTheAppTiny(t *testing.T) {
+	e := newClaudeEnv(t, shGoMod+shMain+shGoodTest+shDockerfile)
+	if _, err := e.claude.GenerateAndTest(context.Background(), req("proj-tiny")); err != nil {
+		t.Fatal(err)
+	}
+	p := e.read("1.prompt")
+	for _, want := range []string{"Go standard library only", "main_test.go", "100 lines", "<user_request>\nbuild a todo list app\n</user_request>"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt is missing %q", want)
+		}
+	}
+}
+
+func TestClaude_DefaultsAreDemoSized(t *testing.T) {
+	e := newClaudeEnv(t, shGoMod+shMain+shBadTest+shDockerfile) // no MaxAttempts: the default applies
+	_, err := e.claude.GenerateAndTest(context.Background(), req("proj-def"))
+	var ge *service.GenerationError
+	if !errors.As(err, &ge) {
+		t.Fatalf("got %v", err)
+	}
+	if ge.Attempts != 2 || e.invocations() != 2 {
+		t.Fatalf("attempts = %d, claude runs = %d, want 2 and 2", ge.Attempts, e.invocations())
+	}
+}
+
+func TestClaude_CheckRunDoesNotSeeCredentials(t *testing.T) {
+	e := newClaudeEnv(t, shGoMod+shMain+shEnvTest+shDockerfile, func(c *service.ClaudeConfig) { c.OAuthToken = "oauth-SECRET" })
+	_, err := e.claude.GenerateAndTest(context.Background(), req("proj-chk"))
+	var ge *service.GenerationError
+	if !errors.As(err, &ge) {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(ge.Output, "token=|") {
+		t.Fatalf("go vet/test must run without the OAuth token in its environment: %s", ge.Output)
+	}
+}
+
+func TestClaude_RefusesFilesContainingACredential(t *testing.T) {
+	for name, tc := range map[string]struct {
+		leak, secret string
+		mod          func(*service.ClaudeConfig)
+		req          service.GenerateRequest
+	}{
+		"oauth token": {"echo \"$CLAUDE_CODE_OAUTH_TOKEN\" > config.txt\n", "oauth-SECRET", func(c *service.ClaudeConfig) { c.OAuthToken = "oauth-SECRET" }, req("proj-leak1")},
+		"api key":     {"echo \"$ANTHROPIC_API_KEY\" > config.txt\n", "sk-ant-BYOK", nil, service.GenerateRequest{ProjectID: "proj-leak2", Prompt: "x", AnthropicAPIKey: "sk-ant-BYOK"}},
+	} {
+		var mods []func(*service.ClaudeConfig)
+		if tc.mod != nil {
+			mods = append(mods, tc.mod)
+		}
+		e := newClaudeEnv(t, shGoMod+shMain+shGoodTest+shDockerfile+tc.leak, mods...)
+		dir, err := e.claude.GenerateAndTest(context.Background(), tc.req)
+		if err == nil || !strings.Contains(err.Error(), "credential") {
+			t.Fatalf("%s: want an error about a credential in the generated files, got %v", name, err)
+		}
+		if strings.Contains(err.Error(), tc.secret) {
+			t.Fatalf("%s: the error leaks the secret: %v", name, err)
+		}
+		if dir != "" {
+			t.Fatalf("%s: dir = %q, want empty", name, dir)
+		}
+		if _, statErr := os.Stat(filepath.Join(e.root, tc.req.ProjectID)); !os.IsNotExist(statErr) {
+			t.Fatalf("%s: workspace not removed", name)
+		}
+	}
+}
+
+func TestClaude_CLIFailureShowsRedactedOutput(t *testing.T) {
+	e := newClaudeEnv(t, "echo \"auth failed for $CLAUDE_CODE_OAUTH_TOKEN\" >&2\nexit 1\n", func(c *service.ClaudeConfig) { c.OAuthToken = "oauth-SECRET" })
+	_, err := e.claude.GenerateAndTest(context.Background(), req("proj-cli"))
+	if err == nil || !strings.Contains(err.Error(), "auth failed for ***") {
+		t.Fatalf("the CLI's own message should reach the project error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "oauth-SECRET") {
+		t.Fatalf("token leaked: %v", err)
 	}
 }

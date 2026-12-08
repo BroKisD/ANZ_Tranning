@@ -15,7 +15,7 @@ import (
 // Activity timing. Workflow code must stay deterministic: no time.Now, no I/O,
 // no goroutines; every side effect is an activity.
 const (
-	generateTimeout  = 60 * time.Minute // GenerateAndOpenPR StartToClose; Claude generation can run ~45 min
+	generateTimeout  = 25 * time.Minute // GenerateAndOpenPR StartToClose: two 5 min generations plus two 5 min check runs, with margin
 	heartbeatTimeout = time.Minute
 	watchMargin      = 5 * time.Minute // WatchDeploy runs this long past the monitor's own timeout
 	defaultWatch     = 20 * time.Minute

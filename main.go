@@ -160,8 +160,16 @@ func serve() {
 	mux.HandleFunc("POST /api/integrations", api(ih.UpsertIntegration))
 	mux.HandleFunc("GET /api/integrations", api(ih.ListIntegrations))
 
-	var gen service.CodeGenerator = service.NewClaude(service.ClaudeConfig{APIKey: os.Getenv("ANTHROPIC_API_KEY")})
-	if demo || deploy {
+	kind, err := generatorKind(os.Getenv, demo || deploy)
+	if err != nil {
+		log.Fatal(err)
+	}
+	var gen service.CodeGenerator
+	if kind == "claude" {
+		gen = service.NewClaude(service.ClaudeConfig{
+			APIKey: os.Getenv("ANTHROPIC_API_KEY"), OAuthToken: os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"),
+		})
+	} else {
 		dg, err := service.NewDemoGenerator(service.DemoGeneratorConfig{TemplateURL: templateRepo})
 		if err != nil {
 			log.Fatalf("DEMO_TEMPLATE_REPO: %v", err)

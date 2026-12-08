@@ -134,6 +134,36 @@ Then set `KMS_KEY_NAME` to the key's full resource name:
 `DEMO_TEMPLATE_REPO` is the repo itself (`github.context.repository`). The step fails with the list of missing
 secrets if one is absent. It also pins one always-on instance (min = max = 1, CPU not throttled).
 
+## Real Claude generation (instead of the template)
+
+By default deploy and demo mode clone `DEMO_TEMPLATE_REPO`. With `GENERATOR=claude` the platform runs the real
+`claude` CLI to write the app, runs `go vet` and `go test` on it (up to 2 attempts), then opens the PR as usual.
+Design: `docs/superpowers/specs/2026-12-08-real-claude-generation-design.md`.
+
+1. Create the token: run `claude setup-token` on a machine logged in to the Claude subscription you want to use.
+2. Store it in **Secret Manager** as a secret named `CLAUDE_CODE_OAUTH_TOKEN`, and let the runtime service account
+   read it (`Secret Manager Secret Accessor`).
+3. Add the GitHub repository **variable** `GENERATOR` with the value `claude` (Settings -> Secrets and variables ->
+   Actions -> Variables). Push to `main`. `render-service.py` then adds `GENERATOR`, the secret reference and a
+   bigger service (2 CPU, 4Gi, because generated files live in memory-backed `/tmp`). With the variable unset
+   nothing changes and the secret is not needed.
+4. Locally: put `GENERATOR=claude` and `CLAUDE_CODE_OAUTH_TOKEN=...` in `.env`; `docker compose` passes both to the app (the image has the CLI and Go). Running the binary directly needs `claude` and Go on `PATH` and the variables exported.
+
+Things to know:
+- The token belongs to a subscription, so runs count against that plan's usage limits. Check Anthropic's terms for
+  automated use of a subscription token; this is meant for a personal demo.
+- Generated apps are kept tiny on purpose (standard library only, one `main.go` and one `main_test.go`, about
+  100 lines). A run is capped at 5 minutes per generation, 2 attempts, 25 minutes for the whole step.
+- The generated tests run inside the platform container, which has the runtime service account. Only for trusted users.
+- If the token is wrong or expired the project fails with the end of the CLI's output (token redacted). Test it a day before a demo.
+- `go vet` / `go test` run without the credentials, and a run whose generated files contain the token is refused instead of pushed.
+
+**Demo prompt** (hello with a health check; safest to generate and test):
+
+> A tiny Go web service using only the standard library. GET / returns a greeting that uses the name from the ?name= query parameter (default "world"), for example "Hello, world!". GET /health returns the text "ok" with status 200. Include a test for both endpoints.
+
+If a live run fails, retry the project with the same prompt.
+
 ## No webhook: the platform follows the run on GitHub
 
 If GitHub cannot call the platform (or you just don't want the webhook), leave **both** `WEBHOOK_URL` and
