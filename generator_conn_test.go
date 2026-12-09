@@ -34,6 +34,36 @@ func TestGeneratorKind_ClaudeInNormalModeNeedsNoPlatformCredential(t *testing.T)
 	}
 }
 
+func TestGeneratorKind_CloudRunJob(t *testing.T) {
+	e := map[string]string{
+		"GENERATOR": "cloudrun-job", "GENERATE_JOB_NAME": "projects/p/locations/r/jobs/j", "GENERATE_BUCKET": "b",
+	}
+	for _, templateMode := range []bool{false, true} {
+		// No Anthropic/Claude variables: in template mode the credential lives in the job.
+		if k, err := generatorKind(env(e), templateMode); err != nil || k != "cloudrun-job" {
+			t.Errorf("templateMode=%v: %q, %v", templateMode, k, err)
+		}
+	}
+}
+
+func TestGeneratorKind_CloudRunJobNeedsJobAndBucket(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		e    map[string]string
+		want string
+	}{
+		{"no job", map[string]string{"GENERATOR": "cloudrun-job", "GENERATE_BUCKET": "b"}, "GENERATE_JOB_NAME"},
+		{"blank job", map[string]string{"GENERATOR": "cloudrun-job", "GENERATE_JOB_NAME": "  ", "GENERATE_BUCKET": "b"}, "GENERATE_JOB_NAME"},
+		{"no bucket", map[string]string{"GENERATOR": "cloudrun-job", "GENERATE_JOB_NAME": "j"}, "GENERATE_BUCKET"},
+		{"blank bucket", map[string]string{"GENERATOR": "cloudrun-job", "GENERATE_JOB_NAME": "j", "GENERATE_BUCKET": " \t"}, "GENERATE_BUCKET"},
+	} {
+		_, err := generatorKind(env(c.e), true)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want an error naming %s, got %v", c.name, c.want, err)
+		}
+	}
+}
+
 func TestGeneratorKind_RejectsUnknownValues(t *testing.T) {
 	_, err := generatorKind(env(map[string]string{"GENERATOR": "clude"}), true)
 	if err == nil || !strings.Contains(err.Error(), "clude") {

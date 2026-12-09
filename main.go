@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -194,11 +195,35 @@ func serve() {
 		log.Fatal(err)
 	}
 	var gen service.CodeGenerator
-	if kind == "claude" {
+	generateWorkers := 0
+	switch kind {
+	case "claude":
 		gen = service.NewClaude(service.ClaudeConfig{
 			APIKey: os.Getenv("ANTHROPIC_API_KEY"), OAuthToken: os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"),
 		})
-	} else {
+	case "cloudrun-job":
+		var jobTimeout time.Duration // 0: the generator's default applies
+		if s := strings.TrimSpace(os.Getenv("GENERATE_JOB_TIMEOUT")); s != "" {
+			if jobTimeout, err = time.ParseDuration(s); err != nil {
+				log.Fatalf("GENERATE_JOB_TIMEOUT: %v", err)
+			}
+		}
+		ctx := context.Background()
+		jobs, err := service.NewCloudRunJobs(ctx, os.Getenv("GENERATE_JOB_NAME"))
+		if err != nil {
+			log.Fatalf("cloud run jobs client: %v", err)
+		}
+		defer jobs.Close()
+		objects, err := service.NewGCS(ctx)
+		if err != nil {
+			log.Fatalf("gcs client: %v", err)
+		}
+		defer objects.Close()
+		gen = service.NewCloudRunJobGenerator(jobs, objects, service.JobGeneratorConfig{
+			Bucket: os.Getenv("GENERATE_BUCKET"), JobTimeout: jobTimeout,
+		})
+		generateWorkers = 10 // the activity only polls, so the cap is cost control
+	default:
 		dg, err := service.NewDemoGenerator(service.DemoGeneratorConfig{TemplateURL: templateRepo})
 		if err != nil {
 			log.Fatalf("DEMO_TEMPLATE_REPO: %v", err)
@@ -222,7 +247,7 @@ func serve() {
 	if pollDeploys {
 		acts.Monitor = service.NewDeployMonitor(store, gh, service.DeployMonitorConfig{Timeout: deployTimeout})
 	}
-	stopWorkers, err := service.StartWorkers(tc, acts, 0)
+	stopWorkers, err := service.StartWorkers(tc, acts, generateWorkers)
 	if err != nil {
 		log.Fatalf("temporal worker: %v", err)
 	}

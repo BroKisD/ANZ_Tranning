@@ -23,6 +23,8 @@ Running the app outside Docker: `docker compose up -d db temporal`, then run
 | Activities (`service/activities.go`) | `anz-projects` | all GitHub / MySQL / deployer calls; credentials are read inside the activity, never passed through the workflow |
 | `GenerateAndOpenPR` | queue `anz-generate` | generate, test, push, open the PR; worker concurrency = 2 parallel jobs |
 
+With `GENERATOR=cloudrun-job` the `GenerateAndOpenPR` activity only starts and polls a Cloud Run Job, so the `anz-generate` concurrency cap is 10, not 2; see [cloud-run-job.md](cloud-run-job.md).
+
 Workflow ID = project ID, which is a slug of the project name the user entered plus a UUID (e.g. `my-todo-app-<uuid>`), so a project's workflow is found with `WorkflowId STARTS_WITH 'my-todo-app'`. Projects created earlier keep their `project-<uuid>` or plain UUID ids. Signals: `approve` (the approve endpoint), `deploy-progress`
 and `deploy-result` (the webhook, after it has written MySQL). MySQL stays the read model
 for `GET /api/projects/{id}`.

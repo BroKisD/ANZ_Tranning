@@ -6,13 +6,16 @@ import (
 )
 
 // generatorKind picks how code is generated: "claude" (the real CLI) or "demo" (clone a
-// template repo). templateMode is deploy or demo mode, where the user's own GCP
+// template repo) or "cloudrun-job". templateMode is deploy or demo mode, where the user's own GCP
 // integration, and so the user's own API key, is not used.
 //
 //	GENERATOR unset   demo in template mode, claude otherwise (the original behaviour)
 //	GENERATOR=claude  real generation, also in template mode; that mode then needs a
 //	                  platform credential (CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY)
 //	GENERATOR=demo    the template clone
+//	GENERATOR=cloudrun-job  generation runs in a Cloud Run Job (see docs/cloud-run-job.md);
+//	                  needs GENERATE_JOB_NAME and GENERATE_BUCKET, works in template mode too,
+//	                  and needs no Anthropic credential on this process (the job holds it)
 func generatorKind(getenv func(string) string, templateMode bool) (string, error) {
 	switch v := strings.TrimSpace(getenv("GENERATOR")); v {
 	case "":
@@ -27,7 +30,15 @@ func generatorKind(getenv func(string) string, templateMode bool) (string, error
 			return "", fmt.Errorf("GENERATOR=claude in deploy/demo mode needs CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY")
 		}
 		return "claude", nil
+	case "cloudrun-job":
+		// The platform credential, if any, lives in the job's own env, so none is needed here.
+		for _, name := range []string{"GENERATE_JOB_NAME", "GENERATE_BUCKET"} {
+			if strings.TrimSpace(getenv(name)) == "" {
+				return "", fmt.Errorf("GENERATOR=cloudrun-job needs %s", name)
+			}
+		}
+		return "cloudrun-job", nil
 	default:
-		return "", fmt.Errorf("GENERATOR=%q is not valid (use claude or demo)", v)
+		return "", fmt.Errorf("GENERATOR=%q is not valid (use claude, demo or cloudrun-job)", v)
 	}
 }
