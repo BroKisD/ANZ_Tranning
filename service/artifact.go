@@ -14,6 +14,9 @@ import (
 // maxArtifactBytes caps the total expanded size of a generated workspace archive.
 const maxArtifactBytes = 64 << 20
 
+// tarHeaderCost is charged against the unpack budget for every archive entry.
+const tarHeaderCost = 512
+
 // ErrUnsafeArtifact is returned when an archive from the sandbox contains an
 // entry that could escape the target directory or create links/devices.
 var ErrUnsafeArtifact = errors.New("unsafe entry in generated archive")
@@ -96,6 +99,12 @@ func UnpackTo(r io.Reader, dir string, maxBytes int64) error {
 		}
 		if !filepath.IsLocal(hdr.Name) {
 			return fmt.Errorf("%w: %q", ErrUnsafeArtifact, hdr.Name)
+		}
+		// Charge every entry a fixed header cost so the budget also bounds the
+		// entry count (zero-byte files and empty dirs would otherwise be free).
+		total += tarHeaderCost
+		if total > maxBytes {
+			return fmt.Errorf("generated archive too large (limit %d bytes)", maxBytes)
 		}
 		target := filepath.Join(dir, hdr.Name)
 		perm := fs.FileMode(hdr.Mode).Perm()

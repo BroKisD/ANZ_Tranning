@@ -126,6 +126,31 @@ func TestUnpack_SizeCap(t *testing.T) {
 	}
 }
 
+func TestUnpack_HeaderCostCountsAgainstCap(t *testing.T) {
+	var files, dirs []tarEntry
+	for i := 0; i < 20; i++ {
+		name := "f" + strings.Repeat("x", i)
+		files = append(files, tarEntry{hdr: tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644}})
+		dirs = append(dirs, tarEntry{hdr: tar.Header{Name: name + "/", Typeflag: tar.TypeDir, Mode: 0o755}})
+	}
+	for name, entries := range map[string][]tarEntry{"zero-byte files": files, "empty dirs": dirs} {
+		t.Run(name, func(t *testing.T) {
+			err := service.UnpackTo(buildTarGz(t, entries), t.TempDir(), 4096)
+			if err == nil || !strings.Contains(err.Error(), "too large") {
+				t.Fatalf("err = %v, want too large", err)
+			}
+		})
+	}
+}
+
+func TestUnpack_SingleEntryOverCap(t *testing.T) {
+	buf := buildTarGz(t, []tarEntry{{hdr: tar.Header{Name: "big", Typeflag: tar.TypeReg, Mode: 0o644}, body: strings.Repeat("x", 5000)}})
+	err := service.UnpackTo(buf, t.TempDir(), 4096)
+	if err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("err = %v, want too large", err)
+	}
+}
+
 func TestPack_SkipsSymlinks(t *testing.T) {
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "real.txt"), []byte("r"), 0o644); err != nil {
