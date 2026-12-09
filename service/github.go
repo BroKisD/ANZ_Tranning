@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -504,10 +505,17 @@ func (g *GitHub) PushAndOpenPR(ctx context.Context, workspaceDir string, gh mode
 		dir: workspaceDir, secret: basic,
 		env: []string{
 			"GIT_TERMINAL_PROMPT=0",
-			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=http.extraHeader",
 			"GIT_CONFIG_VALUE_0=Authorization: Basic " + basic,
+			"GIT_CONFIG_KEY_1=core.hooksPath", // defence in depth: never run hooks
+			"GIT_CONFIG_VALUE_1=/dev/null",
 		},
+	}
+	// The workspace is untrusted: a planted .git (hooks, config, gitdir file)
+	// would run code with the worker's environment. Start from a clean slate.
+	if err := os.RemoveAll(filepath.Join(workspaceDir, ".git")); err != nil {
+		return "", fmt.Errorf("remove workspace .git: %w", err)
 	}
 	remote := fmt.Sprintf("%s/%s/%s.git", g.gitURL, owner, name)
 	base := "origin/" + baseBranch

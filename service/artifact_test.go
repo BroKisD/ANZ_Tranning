@@ -151,6 +151,64 @@ func TestUnpack_SingleEntryOverCap(t *testing.T) {
 	}
 }
 
+func TestUnpack_RejectsDotGit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hdr  tar.Header
+	}{
+		{"hook", tar.Header{Name: ".git/hooks/pre-commit", Typeflag: tar.TypeReg, Mode: 0o755}},
+		{"config", tar.Header{Name: ".git/config", Typeflag: tar.TypeReg, Mode: 0o644}},
+		{"gitfile", tar.Header{Name: ".git", Typeflag: tar.TypeReg, Mode: 0o644}},
+		{"gitdir", tar.Header{Name: ".git/", Typeflag: tar.TypeDir, Mode: 0o755}},
+		{"nested", tar.Header{Name: "sub/.git/x", Typeflag: tar.TypeReg, Mode: 0o644}},
+		{"upper", tar.Header{Name: ".GIT/x", Typeflag: tar.TypeReg, Mode: 0o644}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			body := "gitdir: /x"
+			if tc.hdr.Typeflag == tar.TypeDir {
+				body = ""
+			}
+			err := service.UnpackTo(buildTarGz(t, []tarEntry{{hdr: tc.hdr, body: body}}), dir, 1<<20)
+			if !errors.Is(err, service.ErrUnsafeArtifact) {
+				t.Fatalf("err = %v, want ErrUnsafeArtifact", err)
+			}
+			if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+				t.Fatalf("something was written: %v", ents)
+			}
+		})
+	}
+}
+
+func TestPack_SkipsDotGit(t *testing.T) {
+	src := t.TempDir()
+	for p, c := range map[string]string{"keep.txt": "k", ".git/config": "c", ".git/hooks/pre-commit": "h", "sub/.git": "gitdir: x"} {
+		full := filepath.Join(src, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(c), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	if err := service.PackDir(src, &buf); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	if err := service.UnpackTo(&buf, dst, 1<<20); err != nil {
+		t.Fatalf("UnpackTo: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "keep.txt")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{".git", "sub/.git"} {
+		if _, err := os.Lstat(filepath.Join(dst, p)); err == nil {
+			t.Fatalf("%s was packed", p)
+		}
+	}
+}
+
 func TestPack_SkipsSymlinks(t *testing.T) {
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "real.txt"), []byte("r"), 0o644); err != nil {

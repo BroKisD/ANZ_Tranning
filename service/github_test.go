@@ -467,6 +467,36 @@ func TestGitHub_PushAndOpenPR(t *testing.T) {
 	}
 }
 
+func TestGitHub_PushAndOpenPR_IgnoresPlantedGitDir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	f := newFakeGitHub(t)
+	remoteRoot := seedRemote(t)
+	g := newGH(t, f, "file://"+remoteRoot)
+
+	ws := t.TempDir()
+	write(t, filepath.Join(ws, "main.go"), "package main\n")
+	marker := filepath.Join(t.TempDir(), "pwned")
+	hook := filepath.Join(ws, ".git", "hooks", "pre-commit")
+	write(t, hook, "#!/bin/sh\ntouch '"+marker+"'\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(ws, ".git", "config"), "[core]\n\thooksPath = "+filepath.Join(ws, ".git", "hooks")+"\n")
+
+	if _, err := g.PushAndOpenPR(context.Background(), ws, ghCreds, "https://github.com/acme/repo", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("planted pre-commit hook ran")
+	}
+	bare := filepath.Join(remoteRoot, "acme", "repo.git")
+	if gitCmd(t, bare, "show", "feature/ai-gen:main.go") != "package main\n" {
+		t.Fatal("push did not succeed")
+	}
+}
+
 func TestGitHub_PushAndOpenPR_ExistingPRAndGuards(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")

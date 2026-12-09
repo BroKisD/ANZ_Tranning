@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // maxArtifactBytes caps the total expanded size of a generated workspace archive.
@@ -20,6 +21,18 @@ const tarHeaderCost = 512
 // ErrUnsafeArtifact is returned when an archive from the sandbox contains an
 // entry that could escape the target directory or create links/devices.
 var ErrUnsafeArtifact = errors.New("unsafe entry in generated archive")
+
+// hasDotGit reports whether any component of the slash- or OS-separated path is
+// ".git" (case-insensitive). Git metadata from an untrusted archive would let
+// hooks and config run code on the trusted side.
+func hasDotGit(name string) bool {
+	for _, c := range strings.FieldsFunc(filepath.ToSlash(filepath.Clean(name)), func(r rune) bool { return r == '/' }) {
+		if strings.EqualFold(c, ".git") {
+			return true
+		}
+	}
+	return false
+}
 
 // PackDir writes a tar.gz of the regular files and directories under dir, using
 // paths relative to dir. Symlinks and other special files are skipped.
@@ -36,6 +49,13 @@ func PackDir(dir string, w io.Writer) error {
 			return err
 		}
 		if rel == "." {
+			return nil
+		}
+		if strings.EqualFold(d.Name(), ".git") {
+			// never pack git metadata: the unpacker treats it as tampering
+			if d.IsDir() {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		info, err := d.Info()
@@ -99,6 +119,9 @@ func UnpackTo(r io.Reader, dir string, maxBytes int64) error {
 		}
 		if !filepath.IsLocal(hdr.Name) {
 			return fmt.Errorf("%w: %q", ErrUnsafeArtifact, hdr.Name)
+		}
+		if hasDotGit(hdr.Name) {
+			return fmt.Errorf("%w: %q contains .git", ErrUnsafeArtifact, hdr.Name)
 		}
 		// Charge every entry a fixed header cost so the budget also bounds the
 		// entry count (zero-byte files and empty dirs would otherwise be free).
