@@ -121,6 +121,32 @@ func TestRunGenerateJob_OtherErrorUploadsRedactedResult(t *testing.T) {
 	}
 }
 
+// ctxStore refuses Puts whose context is already cancelled, like the real GCS writer.
+type ctxStore struct{ *memStore }
+
+func (c *ctxStore) Put(ctx context.Context, bucket, object string, r io.Reader) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.memStore.Put(ctx, bucket, object, r)
+}
+
+func TestRunGenerateJob_FailureResultWrittenAfterCancellation(t *testing.T) {
+	st := &ctxStore{newMemStore()}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // SIGTERM already cancelled the job's context
+	err := RunGenerateJob(ctx, jobEnv(goodEnv()), &fakeJobGen{err: errors.New("boom")}, st)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if !st.has("bkt/p1/a1/result.json") {
+		t.Fatal("failure result.json was not stored")
+	}
+	if res := readJobResult(t, st.memStore, "bkt/p1/a1/result.json"); res.OK || !strings.Contains(res.Output, "boom") {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
 func TestRunGenerateJob_MissingEnv(t *testing.T) {
 	for name, mut := range map[string]func(map[string]string){
 		"no project": func(m map[string]string) { delete(m, "PROJECT_ID") },

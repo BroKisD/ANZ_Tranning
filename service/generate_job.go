@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 )
 
 // RunGenerateJob is the body of the Cloud Run Job: it reads its inputs from
@@ -43,13 +44,13 @@ func RunGenerateJob(ctx context.Context, getenv func(string) string, gen CodeGen
 		} else {
 			err = errors.New(res.Output) // the returned error gets logged: keep the key out of it
 		}
-		_ = putResult(ctx, store, bucket, prefix, res) // best effort; the error below is what matters
+		putFailureResult(ctx, store, bucket, prefix, res)
 		return err
 	}
 
 	if err := putWorkspace(ctx, store, bucket, prefix+"/"+workspaceObject, dir); err != nil {
 		res := JobResult{Output: boundJobOutput("upload workspace: "+err.Error(), key)}
-		_ = putResult(ctx, store, bucket, prefix, res)
+		putFailureResult(ctx, store, bucket, prefix, res)
 		return fmt.Errorf("upload workspace: %w", err)
 	}
 	return putResult(ctx, store, bucket, prefix, JobResult{OK: true})
@@ -63,6 +64,15 @@ func putWorkspace(ctx context.Context, store ObjectStore, bucket, object, dir st
 	err := store.Put(ctx, bucket, object, pr)
 	pr.CloseWithError(err) // unblock the packer if Put stopped reading early
 	return err
+}
+
+// putFailureResult stores a failure result.json, best effort. It must not use
+// ctx as is: after SIGTERM that context is already cancelled and the write
+// would fail, leaving the controller without a result.
+func putFailureResult(ctx context.Context, store ObjectStore, bucket, prefix string, res JobResult) {
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_ = putResult(fctx, store, bucket, prefix, res)
 }
 
 func putResult(ctx context.Context, store ObjectStore, bucket, prefix string, res JobResult) error {
