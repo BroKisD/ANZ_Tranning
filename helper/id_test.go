@@ -23,19 +23,24 @@ func TestNewID_Unique(t *testing.T) {
 	}
 }
 
-func TestNewProjectID_HasThePrefixAndAUUID(t *testing.T) {
-	id := helper.NewProjectID()
-	if helper.ProjectIDPrefix != "project-" {
-		t.Fatalf("prefix = %q", helper.ProjectIDPrefix)
+func TestNewProjectID_PrefixIsTheProjectName(t *testing.T) {
+	cases := map[string]string{
+		"My Cool App":            "my-cool-app",
+		"  Todo!! ":              "todo",
+		"???":                    "project",
+		strings.Repeat("a", 100): strings.Repeat("a", 24),
 	}
-	rest, ok := strings.CutPrefix(id, helper.ProjectIDPrefix)
-	if !ok || !uuidV4.MatchString(rest) {
-		t.Fatalf("%q is not project-<uuid v4>", id)
+	for name, want := range cases {
+		id := helper.NewProjectID(name)
+		rest, ok := strings.CutPrefix(id, want+"-")
+		if !ok || !uuidV4.MatchString(rest) {
+			t.Errorf("NewProjectID(%q) = %q, want %s-<uuid v4>", name, id, want)
+		}
+		if len(id) > 64 {
+			t.Errorf("%q does not fit the 64 char column and workflow id limit", id)
+		}
 	}
-	if len(id) > 64 {
-		t.Fatalf("%q does not fit the 64 char column and workflow id limit", id)
-	}
-	if id == helper.NewProjectID() {
+	if helper.NewProjectID("a") == helper.NewProjectID("a") {
 		t.Fatal("two calls returned the same id")
 	}
 }

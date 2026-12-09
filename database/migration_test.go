@@ -16,7 +16,7 @@ func TestMigrations_AreEmbedded(t *testing.T) {
 	}
 }
 
-// Project ids are "project-" + a UUID (44 chars), so the column created as VARCHAR(36)
+// Project ids are "<name slug>-" + a UUID (up to 61 chars), so the column created as VARCHAR(36)
 // must be widened, both in the migrations and in the schema the integration tests load.
 func TestMigrations_WidenProjectID(t *testing.T) {
 	files, _ := fs.Glob(migrationsFS, "migrations/*.sql")

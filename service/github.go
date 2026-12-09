@@ -172,7 +172,10 @@ func ServiceName(projectName, projectID string) string {
 		slug = strings.TrimRight(slug, "-")
 	}
 	// the id prefix would otherwise take the characters that keep two names apart
-	id := strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(projectID, helper.ProjectIDPrefix)), "-", "")
+	if len(projectID) > 36 { // "<name>-<uuid>": keep the uuid
+		projectID = projectID[len(projectID)-36:]
+	}
+	id := strings.ReplaceAll(strings.ToLower(projectID), "-", "")
 	if len(id) > 8 {
 		id = id[:8]
 	}

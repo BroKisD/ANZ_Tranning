@@ -23,7 +23,7 @@ Running the app outside Docker: `docker compose up -d db temporal`, then run
 | Activities (`service/activities.go`) | `anz-projects` | all GitHub / MySQL / deployer calls; credentials are read inside the activity, never passed through the workflow |
 | `GenerateAndOpenPR` | queue `anz-generate` | generate, test, push, open the PR; worker concurrency = 2 parallel jobs |
 
-Workflow ID = project ID, which is `project-` plus a UUID, so the platform's workflows are listed with the visibility query `WorkflowId STARTS_WITH 'project-'` (in the Temporal UI, or `temporal workflow list --query "WorkflowId STARTS_WITH 'project-'"`). Projects created before this change keep their plain UUID ids and do not match. Signals: `approve` (the approve endpoint), `deploy-progress`
+Workflow ID = project ID, which is a slug of the project name the user entered plus a UUID (e.g. `my-todo-app-<uuid>`), so a project's workflow is found with `WorkflowId STARTS_WITH 'my-todo-app'`. Projects created earlier keep their `project-<uuid>` or plain UUID ids. Signals: `approve` (the approve endpoint), `deploy-progress`
 and `deploy-result` (the webhook, after it has written MySQL). MySQL stays the read model
 for `GET /api/projects/{id}`.
 

@@ -229,7 +229,7 @@ func TestGitHub_ServiceName(t *testing.T) {
 		}
 	}
 	// the id prefix must not eat the 8 characters that keep names unique
-	for _, id := range []string{"1234abcd-ffff-4000-8000-000000000000", "project-1234abcd-ffff-4000-8000-000000000000"} {
+	for _, id := range []string{"1234abcd-ffff-4000-8000-000000000000", "my-app-1234abcd-ffff-4000-8000-000000000000"} {
 		if got := service.ServiceName("My App", id); got != "my-app-1234abcd" {
 			t.Errorf("ServiceName(My App, %q) = %q, want my-app-1234abcd", id, got)
 		}

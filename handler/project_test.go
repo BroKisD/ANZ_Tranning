@@ -121,8 +121,8 @@ func TestProjects_Create(t *testing.T) {
 	if id == "" || resp["status"] != "pending" || resp["current_step"] != "initializing" {
 		t.Fatalf("response = %v", resp)
 	}
-	if !strings.HasPrefix(id, "project-") {
-		t.Fatalf("project id %q should start with project- (it is also the Temporal workflow id)", id)
+	if !strings.HasPrefix(id, "my-app-") {
+		t.Fatalf("project id %q should start with the project name slug my-app- (it is also the Temporal workflow id)", id)
 	}
 	p := a.store.Get(id)
 	if p.OwnerID != "u1" || p.Name != "My App" || p.Prompt != "todo list" || p.Status != model.StatusPending || p.BranchName != "main" {
