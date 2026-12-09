@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"anz-training/helper"
 )
@@ -19,6 +20,8 @@ const (
 	workspaceObject = "workspace.tar.gz"
 	resultObject    = "result.json"
 	maxResultBytes  = 1 << 20
+	// maxStateErrors is how many consecutive State failures end the poll.
+	maxStateErrors = 3
 )
 
 // JobGeneratorConfig configures a CloudRunJobGenerator.
@@ -103,7 +106,7 @@ func (g *CloudRunJobGenerator) GenerateAndTest(ctx context.Context, req Generate
 		return "", fmt.Errorf("generation job %s ended %s without a result", exec, state)
 	}
 	if !res.OK {
-		return "", &GenerationError{Attempts: res.Attempts, Output: res.Output}
+		return "", &GenerationError{Attempts: res.Attempts, Output: boundJobOutput(res.Output, req.AnthropicAPIKey)}
 	}
 	if state != JobSucceeded {
 		return "", fmt.Errorf("generation job %s ended %s despite an ok result", exec, state)
@@ -116,12 +119,11 @@ func (g *CloudRunJobGenerator) GenerateAndTest(ctx context.Context, req Generate
 func (g *CloudRunJobGenerator) wait(ctx context.Context, exec string) (JobState, error) {
 	t := time.NewTicker(g.cfg.PollEvery)
 	defer t.Stop()
+	failures := 0
 	for {
 		select {
 		case <-ctx.Done():
-			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			_ = g.jobs.Cancel(cctx, exec)
+			g.cancelExecution(ctx, exec)
 			return 0, ctx.Err()
 		case <-t.C:
 		}
@@ -130,12 +132,41 @@ func (g *CloudRunJobGenerator) wait(ctx context.Context, exec string) (JobState,
 			if ctx.Err() != nil {
 				continue // handled by the ctx.Done branch
 			}
-			return 0, fmt.Errorf("poll generation job %s: %w", exec, err)
+			failures++
+			if failures >= maxStateErrors {
+				g.cancelExecution(ctx, exec)
+				return 0, fmt.Errorf("poll generation job %s: %w", exec, err)
+			}
+			continue
 		}
+		failures = 0
 		if st != JobRunning {
 			return st, nil
 		}
 	}
+}
+
+// cancelExecution cancels exec using a context that survives ctx's
+// cancellation; the result is ignored (best effort).
+func (g *CloudRunJobGenerator) cancelExecution(ctx context.Context, exec string) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	_ = g.jobs.Cancel(cctx, exec)
+}
+
+// boundJobOutput redacts the BYOK key from untrusted job output and keeps only
+// its last outputTailBytes bytes (as valid UTF-8).
+func boundJobOutput(out, key string) string {
+	if key != "" {
+		out = strings.ReplaceAll(out, key, "[REDACTED]")
+	}
+	if len(out) > outputTailBytes {
+		out = out[len(out)-outputTailBytes:]
+		for len(out) > 0 && !utf8.RuneStart(out[0]) {
+			out = out[1:]
+		}
+	}
+	return out
 }
 
 func (g *CloudRunJobGenerator) readResult(ctx context.Context, prefix string) (JobResult, error) {

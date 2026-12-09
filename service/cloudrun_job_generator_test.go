@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type memStore struct {
@@ -77,7 +78,9 @@ type fakeJobs struct {
 	polls        int
 	cancelCalls  int
 	cancelCtxErr error
-	stateErr     error
+	stateErr     error // returned forever when set
+	stateErrs    int   // first N State calls fail
+	stateCalls   int
 }
 
 func (f *fakeJobs) Run(_ context.Context, env map[string]string, timeout time.Duration) (string, error) {
@@ -115,8 +118,12 @@ func (f *fakeJobs) Run(_ context.Context, env map[string]string, timeout time.Du
 func (f *fakeJobs) State(_ context.Context, _ string) (JobState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.stateCalls++
 	if f.stateErr != nil {
 		return JobRunning, f.stateErr
+	}
+	if f.stateCalls <= f.stateErrs {
+		return JobRunning, errors.New("transient")
 	}
 	f.polls++
 	if f.polls <= f.runningPolls {
@@ -266,6 +273,51 @@ func TestGenerate_StateErrorReturned(t *testing.T) {
 	_, err := g.GenerateAndTest(context.Background(), GenerateRequest{ProjectID: "proj1", Prompt: "x"})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cancelCalls != 1 || f.cancelCtxErr != nil {
+		t.Fatalf("cancelCalls=%d ctxErr=%v", f.cancelCalls, f.cancelCtxErr)
+	}
+	if f.stateCalls != maxStateErrors {
+		t.Fatalf("stateCalls=%d", f.stateCalls)
+	}
+}
+
+func TestGenerate_TransientStateErrorTolerated(t *testing.T) {
+	f := okJob()
+	f.stateErrs = 1
+	g, _, _ := newTestGen(t, f)
+	if _, err := g.GenerateAndTest(context.Background(), GenerateRequest{ProjectID: "proj1", Prompt: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.cancelCalls != 0 {
+		t.Fatal("cancelled despite recovery")
+	}
+}
+
+func TestBoundJobOutput(t *testing.T) {
+	if got := boundJobOutput("hello sk-secret!", "sk-secret"); got != "hello [REDACTED]!" {
+		t.Fatalf("got %q", got)
+	}
+	if got := boundJobOutput("plain", ""); got != "plain" {
+		t.Fatalf("got %q", got)
+	}
+	big := strings.Repeat("a", 500000) + "sk-secret" + strings.Repeat("é", 100000) + "END"
+	got := boundJobOutput(big, "sk-secret")
+	if strings.Contains(got, "sk-secret") || len(got) > outputTailBytes || !strings.HasSuffix(got, "END") || !utf8.ValidString(got) {
+		t.Fatalf("bad bound: len=%d valid=%v", len(got), utf8.ValidString(got))
+	}
+}
+
+func TestGenerate_OversizedOutputRedactedAndBounded(t *testing.T) {
+	out := "sk-secret" + strings.Repeat("z", 200000) + "sk-secret tail"
+	f := &fakeJobs{final: JobFailed, result: &JobResult{Attempts: 2, Output: out}}
+	g, _, _ := newTestGen(t, f)
+	_, err := g.GenerateAndTest(context.Background(), GenerateRequest{ProjectID: "proj1", Prompt: "x", AnthropicAPIKey: "sk-secret"})
+	var ge *GenerationError
+	if !errors.As(err, &ge) || strings.Contains(err.Error(), "sk-secret") || len(ge.Output) > outputTailBytes || !strings.HasSuffix(ge.Output, "[REDACTED] tail") {
+		t.Fatalf("err len=%d", len(err.Error()))
 	}
 }
 
