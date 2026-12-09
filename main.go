@@ -22,7 +22,13 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatalf("usage: %s {serve|migrate up|migrate status|migrate down-to <v>}", os.Args[0])
+		log.Fatalf("usage: %s {serve|migrate up|migrate status|migrate down-to <v>|generate-job}", os.Args[0])
+	}
+
+	// The Cloud Run Job has no database; handle it before any DB access.
+	if os.Args[1] == "generate-job" {
+		runGenerateJob()
+		return
 	}
 
 	if os.Args[1] == "serve" && noDatabaseConfigured() {
@@ -50,6 +56,29 @@ func main() {
 		runMigrate(os.Args[2:])
 	default:
 		log.Fatalf("unknown command %q", os.Args[1])
+	}
+}
+
+// runGenerateJob is the Cloud Run Job entrypoint: generate, test and upload the
+// project described by the job's environment. Env values are never logged.
+func runGenerateJob() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	store, err := service.NewGCS(ctx)
+	if err != nil {
+		log.Fatalf("generate-job: gcs client: %v", err)
+	}
+	defer store.Close()
+
+	gen := service.NewClaude(service.ClaudeConfig{
+		APIKey:     os.Getenv("ANTHROPIC_API_KEY"),
+		OAuthToken: os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"),
+	})
+	if err := service.RunGenerateJob(ctx, os.Getenv, gen, store); err != nil {
+		store.Close()
+		stop()
+		log.Fatalf("generate-job failed: %v", err)
 	}
 }
 
