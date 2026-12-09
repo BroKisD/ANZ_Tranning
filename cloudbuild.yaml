@@ -1,0 +1,14 @@
+# Builds the two images from the Dockerfile targets (see docs/cloud-run-job.md):
+#   gcloud builds submit --config=cloudbuild.yaml \
+#     --substitutions=_REGISTRY=REGION-docker.pkg.dev/PROJECT/anz-repo,_TAG=latest .
+# anz-training            the slim `server` target (GENERATOR=cloudrun-job); anz-training-generator is the job image.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "--target", "server", "-t", "${_REGISTRY}/anz-training:${_TAG}", "."]
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "--target", "generator", "-t", "${_REGISTRY}/anz-training-generator:${_TAG}", "."]
+images:
+  - "${_REGISTRY}/anz-training:${_TAG}"
+  - "${_REGISTRY}/anz-training-generator:${_TAG}"
+substitutions:
+  _TAG: latest

@@ -1,7 +1,7 @@
 # Code generation in a Cloud Run Job
 
 With `GENERATOR=cloudrun-job`, the `GenerateAndOpenPR` activity no longer runs the Claude CLI on the main
-worker. It starts an execution of a Cloud Run Job (the same app image, run as `anz-training generate-job`),
+worker. It starts an execution of a Cloud Run Job (its own generator image, run as `anz-training generate-job`),
 passing the project id, the prompt and, for bring-your-own-key users, their Anthropic key as env overrides.
 The job generates and tests the project, then uploads a tarball plus `result.json` to a GCS bucket. The
 activity polls the execution, downloads and safely extracts the tarball, and continues with the push and PR
@@ -19,6 +19,27 @@ activity's `Cleanup` deletes them earlier.
 | `GENERATE_JOB_NAME` | yes | full name: `projects/<p>/locations/<r>/jobs/<j>` |
 | `GENERATE_BUCKET` | yes | bucket name only, no `gs://` |
 | `GENERATE_JOB_TIMEOUT` | no | Go duration, default `22m`; `serve` refuses to start unless it is > 0 and < 24m |
+
+### Deploying through the CI/CD workflow
+
+`.github/workflows/ci-cd.yml` replaces the whole Cloud Run service from `service.yml` on every push to `main`
+(`gcloud run services replace`), so variables set by hand with `gcloud run services update` are lost on the next
+push. Set them as GitHub repository **variables** instead (Settings > Secrets and variables > Actions > Variables):
+
+| Variable | Value |
+|---|---|
+| `GENERATOR` | `cloudrun-job` |
+| `GENERATE_JOB_NAME` | `projects/<p>/locations/<r>/jobs/<j>` |
+| `GENERATE_BUCKET` | the bucket name |
+| `GENERATE_JOB_TIMEOUT` | optional, e.g. `22m` |
+
+With `GENERATOR=cloudrun-job` the workflow then: builds the `server` and `generator` images, pushes both
+(`anz-training` and `anz-training-generator`, tagged with the commit), runs `gcloud run jobs update` so the job
+runs the same version as the server, and `scripts/render-service.py` writes the variables into `service.yml`
+(it refuses to deploy if the job name or bucket is missing). Create the job once by hand (section 2); CI only
+updates its image afterwards. The workflow's deployer account (`WIF_SERVICE_ACCOUNT`) needs permission to update
+the job (for example `roles/run.developer`) and `roles/iam.serviceAccountUser` on the job's service account;
+check `scripts/grant-platform-roles.sh` and add them there if they are missing. Not tested end to end here.
 
 Time budget: with the Claude defaults the worst case inside the job is about 20 minutes (generate 5m, check
 5m, fix 5m, check 5m), plus cold start, `npm install` and the upload. That is why the job timeout defaults to
@@ -38,7 +59,25 @@ REGION=<region>
 BUCKET=<globally-unique-bucket-name>
 JOB=anz-generate-job
 JOB_SA=anz-generate-job@${PROJECT}.iam.gserviceaccount.com
-IMAGE=<the existing app image, e.g. REGION-docker.pkg.dev/${PROJECT}/<repo>/anz-training:<tag>>
+REGISTRY=${REGION}-docker.pkg.dev/${PROJECT}/<repo>      # e.g. asia-southeast1-docker.pkg.dev/<project>/anz-repo
+TAG=latest
+IMAGE=${REGISTRY}/anz-training-generator:${TAG}          # the JOB image (the server image is ${REGISTRY}/anz-training:${TAG})
+```
+
+Two images, built from two targets of the one `Dockerfile` (the binary and the `generate-job` subcommand are
+the same, so the two sides cannot drift; what differs is what is installed):
+
+| Image | Target | Contains | Used by |
+|---|---|---|---|
+| `anz-training` | `server` | the binary, git, ca-certificates | `serve` when `GENERATOR=cloudrun-job` (no Node, Go or Claude CLI needed) |
+| `anz-training-generator` | `generator` | `server` + Node 22, Go, the `claude` CLI | the Cloud Run Job |
+
+A plain `docker build .` still builds the last stage, `generator` (the full image), so `docker compose` and
+`GENERATOR=claude` (in-process generation) are unchanged. Build and push both with Cloud Build:
+
+```sh
+gcloud builds submit --project=${PROJECT} --config=cloudbuild.yaml \
+  --substitutions=_REGISTRY=${REGISTRY},_TAG=${TAG} .
 ```
 
 Bucket with a 1-day lifecycle rule:

@@ -14,6 +14,10 @@ none of that is added, so a deploy that does not use it never needs the secret.
 Optional: KMS_KEY_NAME (a Cloud KMS key; stored credentials are then envelope-encrypted). Passed through only when set,
 so a deploy without it behaves as before.
 
+Optional: GENERATOR=cloudrun-job (generation runs in a Cloud Run Job, see docs/cloud-run-job.md). It adds GENERATOR,
+GENERATE_JOB_NAME (full job resource name) and GENERATE_BUCKET, which are then required, and GENERATE_JOB_TIMEOUT when set.
+The server runs no Claude in this mode, so it gets no Claude secret and no bigger service.
+
 ENCRYPTION_MASTER_KEY and TEMPORAL_API_KEY are read from the Secret Manager secrets of the same name
 (like the other secrets in service.yml); they are referenced, never copied.
 
@@ -32,6 +36,8 @@ OPTIONAL = ["KMS_KEY_NAME"]  # added only when non-empty
 SECRET_REFS = ["ENCRYPTION_MASTER_KEY", "TEMPORAL_API_KEY"]  # Secret Manager secrets, latest version
 CLAUDE_SECRET = "CLAUDE_CODE_OAUTH_TOKEN"  # a Secret Manager secret, referenced only when GENERATOR=claude
 CLAUDE_LIMITS = {"cpu": "2", "memory": "4Gi"}
+JOB_REQUIRED = ["GENERATE_JOB_NAME", "GENERATE_BUCKET"]  # required when GENERATOR=cloudrun-job
+JOB_OPTIONAL = ["GENERATE_JOB_TIMEOUT"]  # added only when non-empty
 
 
 def main(path):
@@ -48,11 +54,16 @@ def main(path):
     names = REQUIRED + optional + SECRET_REFS
     # drop every managed name, optional ones included, so a removed KMS_KEY_NAME does not linger
     generator = os.environ.get("GENERATOR", "").strip()
-    if generator not in ("", "claude", "demo"):
+    if generator not in ("", "claude", "demo", "cloudrun-job"):
         # a typo would otherwise be dropped silently and the deploy would quietly keep the template clone
-        sys.exit("GENERATOR must be 'claude' or 'demo' (or unset), got %r" % generator)
+        sys.exit("GENERATOR must be 'claude', 'demo' or 'cloudrun-job' (or unset), got %r" % generator)
     claude = generator == "claude"
-    managed = REQUIRED + OPTIONAL + SECRET_REFS + ["GENERATOR", CLAUDE_SECRET]
+    job = generator == "cloudrun-job"
+    if job:
+        missing = [k for k in JOB_REQUIRED if not os.environ.get(k, "").strip()]
+        if missing:
+            sys.exit("GENERATOR=cloudrun-job needs: " + ", ".join(missing))
+    managed = REQUIRED + OPTIONAL + SECRET_REFS + ["GENERATOR", CLAUDE_SECRET] + JOB_REQUIRED + JOB_OPTIONAL
     env = [e for e in container.get("env", []) if e.get("name") not in managed]
     env += [{"name": k, "value": os.environ[k].strip()} for k in REQUIRED + optional]
     env += [{"name": k, "valueFrom": {"secretKeyRef": {"name": k, "key": "latest"}}} for k in SECRET_REFS]
@@ -61,6 +72,11 @@ def main(path):
         env.append({"name": CLAUDE_SECRET, "valueFrom": {"secretKeyRef": {"name": CLAUDE_SECRET, "key": "latest"}}})
         container.setdefault("resources", {}).setdefault("limits", {}).update(CLAUDE_LIMITS)
         names = names + ["GENERATOR", CLAUDE_SECRET]
+    if job:
+        env.append({"name": "GENERATOR", "value": "cloudrun-job"})
+        job_names = JOB_REQUIRED + [k for k in JOB_OPTIONAL if os.environ.get(k, "").strip()]
+        env += [{"name": k, "value": os.environ[k].strip()} for k in job_names]
+        names = names + ["GENERATOR"] + job_names
     container["env"] = env
 
     ann = tmpl.setdefault("metadata", {}).setdefault("annotations", {})

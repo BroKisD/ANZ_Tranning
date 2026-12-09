@@ -57,7 +57,16 @@ jobs:
         run: go test -v -tags=integration ./...
 
       - name: Build Docker image
-        run: docker build -t anz-training:${{ github.sha }} .
+        env:
+          GENERATOR: ${{ vars.GENERATOR }}
+        run: |
+          if [ "$GENERATOR" = "cloudrun-job" ]; then
+            # generation runs in a Cloud Run Job: a slim server image, and a separate image for the job
+            docker build --target server -t anz-training:${{ github.sha }} .
+            docker build --target generator -t anz-training-generator:${{ github.sha }} .
+          else
+            docker build -t anz-training:${{ github.sha }} .
+          fi
 
       - name: Authorize Docker to Artifact Registry
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -67,9 +76,28 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           IMAGE_BASE: asia-southeast1-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/anz-repo/anz-training
+          GENERATOR: ${{ vars.GENERATOR }}
         run: |
           docker tag anz-training:${{ github.sha }} $IMAGE_BASE:${{ github.sha }}
           docker push $IMAGE_BASE:${{ github.sha }}
+          if [ "$GENERATOR" = "cloudrun-job" ]; then
+            docker tag anz-training-generator:${{ github.sha }} $IMAGE_BASE-generator:${{ github.sha }}
+            docker push $IMAGE_BASE-generator:${{ github.sha }}
+          fi
+
+      - name: Point the Cloud Run Job at the new generator image
+        # the job must run the same version as the server: the two sides share env names, the result format and the tarball layout
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.GENERATOR == 'cloudrun-job'
+        env:
+          IMAGE_BASE: asia-southeast1-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/anz-repo/anz-training
+          GENERATE_JOB_NAME: ${{ vars.GENERATE_JOB_NAME }}
+        run: |
+          # GENERATE_JOB_NAME is projects/<p>/locations/<r>/jobs/<j>
+          JOB="${GENERATE_JOB_NAME##*/}"
+          REGION="$(echo "$GENERATE_JOB_NAME" | cut -d/ -f4)"
+          PROJECT="$(echo "$GENERATE_JOB_NAME" | cut -d/ -f2)"
+          gcloud run jobs update "$JOB" --project "$PROJECT" --region "$REGION" \
+            --image "$IMAGE_BASE-generator:${{ github.sha }}"
        
       - name: Prepare and Validate service.yml
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -89,6 +117,10 @@ jobs:
           KMS_KEY_NAME: ${{ vars.KMS_KEY_NAME }}
           # optional: "claude" turns on real Claude generation (needs the CLAUDE_CODE_OAUTH_TOKEN secret in Secret Manager)
           GENERATOR: ${{ vars.GENERATOR }}
+          # required when GENERATOR=cloudrun-job (repository variables, not secrets), see docs/cloud-run-job.md
+          GENERATE_JOB_NAME: ${{ vars.GENERATE_JOB_NAME }}
+          GENERATE_BUCKET: ${{ vars.GENERATE_BUCKET }}
+          GENERATE_JOB_TIMEOUT: ${{ vars.GENERATE_JOB_TIMEOUT }}
         run: |
           sed -i "s|image:.*|image: $IMAGE_BASE:${{ github.sha }}|g" service.yml
           pip install --quiet pyyaml

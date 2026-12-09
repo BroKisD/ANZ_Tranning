@@ -68,5 +68,40 @@ class RenderServiceGenerator(unittest.TestCase):
         self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env_by_name(c))
 
 
+JOB = {"GENERATOR": "cloudrun-job",
+       "GENERATE_JOB_NAME": "projects/p/locations/r/jobs/j", "GENERATE_BUCKET": "b"}
+
+
+class RenderServiceCloudRunJob(unittest.TestCase):
+    def test_adds_generator_job_and_bucket_without_claude_secret_or_bigger_service(self):
+        _, c = run(JOB)
+        env = env_by_name(c)
+        self.assertEqual(env["GENERATOR"]["value"], "cloudrun-job")
+        self.assertEqual(env["GENERATE_JOB_NAME"]["value"], "projects/p/locations/r/jobs/j")
+        self.assertEqual(env["GENERATE_BUCKET"]["value"], "b")
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
+        original = yaml.safe_load(open(ROOT / "service.yml"))["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(c["resources"], original["resources"])  # the server does not run Claude here
+
+    def test_timeout_is_passed_only_when_set(self):
+        _, c = run(JOB)
+        self.assertNotIn("GENERATE_JOB_TIMEOUT", env_by_name(c))
+        _, c = run({**JOB, "GENERATE_JOB_TIMEOUT": "21m"})
+        self.assertEqual(env_by_name(c)["GENERATE_JOB_TIMEOUT"]["value"], "21m")
+
+    def test_job_and_bucket_are_required(self):
+        for missing in ("GENERATE_JOB_NAME", "GENERATE_BUCKET"):
+            extra = {k: v for k, v in JOB.items() if k != missing}
+            with self.assertRaises(SystemExit, msg=missing):
+                run(extra)
+
+    def test_switching_back_removes_every_entry(self):
+        path, _ = run({**JOB, "GENERATE_JOB_TIMEOUT": "21m"})
+        _, c = run(path=path)
+        env = env_by_name(c)
+        for name in ("GENERATOR", "GENERATE_JOB_NAME", "GENERATE_BUCKET", "GENERATE_JOB_TIMEOUT"):
+            self.assertNotIn(name, env)
+
+
 if __name__ == "__main__":
     unittest.main()
