@@ -115,9 +115,7 @@ func (h *WebhookHandler) GitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		if msg == "" {
 			msg = defaultDeployFailure
 		}
-		if len(msg) > maxErrorMessage {
-			msg = msg[:maxErrorMessage]
-		}
+		msg = helper.TruncateUTF8(msg, maxErrorMessage)
 		fields["status"], fields["error_message"] = model.StatusFailed, msg
 	default:
 		writeErr(w, http.StatusBadRequest, `status must be "success" or "failed"`)

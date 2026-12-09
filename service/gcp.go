@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -145,16 +146,11 @@ func shortURL(u string) string {
 
 // exists reports whether a GET answers 200 (404 means missing).
 func (g *GCP) exists(ctx context.Context, url string) (bool, error) {
-	err := g.do(ctx, http.MethodGet, url, nil, nil)
-	var ge *GCPError
-	if errors.As(err, &ge) && ge.Status == http.StatusNotFound {
-		return false, nil
-	}
-	return err == nil, err
+	return g.existsInto(ctx, url, nil)
 }
 
-// exists2 is exists that also decodes the resource.
-func (g *GCP) exists2(ctx context.Context, url string, out any) (bool, error) {
+// existsInto is exists that also decodes the resource into out.
+func (g *GCP) existsInto(ctx context.Context, url string, out any) (bool, error) {
 	err := g.do(ctx, http.MethodGet, url, nil, out)
 	var ge *GCPError
 	if errors.As(err, &ge) && ge.Status == http.StatusNotFound {
@@ -384,7 +380,7 @@ func (g *GCP) EnsureBase(ctx context.Context) error {
 	var prov struct {
 		AttributeCondition string `json:"attributeCondition"`
 	}
-	if ok, err := g.exists2(ctx, providerURL, &prov); err != nil {
+	if ok, err := g.existsInto(ctx, providerURL, &prov); err != nil {
 		return fmt.Errorf("check identity provider: %w", err)
 	} else if !ok {
 		if err := g.create(ctx, "iam.googleapis.com", poolURL+"/"+gcpPoolID+"/providers?workloadIdentityPoolProviderId="+gcpProviderID, map[string]any{
@@ -429,13 +425,8 @@ func (g *GCP) BindRepo(ctx context.Context, owner, repo string) (model.GCPCreds,
 	if !ghNameRe.MatchString(owner) || !ghNameRe.MatchString(repo) {
 		return model.GCPCreds{}, errors.New("gcp: invalid repository name")
 	}
-	allowed := false
-	for _, o := range g.cfg.AllowedOwners {
-		if o == owner { // exact: the GitHub token carries the canonical casing and the provider compares case-sensitively
-			allowed = true
-		}
-	}
-	if !allowed {
+	// exact match: the GitHub token carries the canonical casing and the provider compares case-sensitively
+	if !slices.Contains(g.cfg.AllowedOwners, owner) {
 		return model.GCPCreds{}, fmt.Errorf("gcp: GitHub account %q is not in GCP_ALLOWED_GITHUB_OWNERS (compared case-sensitively)", owner)
 	}
 	number, err := g.projectNumber(ctx)

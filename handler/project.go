@@ -104,9 +104,11 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.runner.Start(p.ID); err != nil {
 		log.Printf("start project %s: %v", p.ID, err)
-		_ = h.store.UpdateProject(context.WithoutCancel(r.Context()), p.ID, map[string]any{
+		if uerr := h.store.UpdateProject(context.WithoutCancel(r.Context()), p.ID, map[string]any{
 			"status": model.StatusFailed, "error_message": "could not start the build",
-		})
+		}); uerr != nil {
+			log.Printf("mark project %s failed: %v", p.ID, uerr)
+		}
 		writeErr(w, http.StatusInternalServerError, "internal error")
 		return
 	}

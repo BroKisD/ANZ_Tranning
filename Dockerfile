@@ -3,11 +3,13 @@ FROM golang:1.26 AS builder
 WORKDIR /src
 
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build \
-    -ldflags="-s -w" \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath -ldflags="-s -w" \
     -o /app \
     .
 
@@ -42,6 +44,8 @@ FROM server AS generator
 USER root
 COPY --from=node:22-bookworm-slim /usr/local/ /usr/local/
 COPY --from=builder /usr/local/go /usr/local/go
+# vet/test only need bin, pkg and src; drop the toolchain's docs, samples and its own test suite
+RUN rm -rf /usr/local/go/test /usr/local/go/doc /usr/local/go/misc /usr/local/go/api
 ENV PATH="/usr/local/go/bin:${PATH}"
 RUN npm install -g @anthropic-ai/claude-code && npm cache clean --force
 USER app

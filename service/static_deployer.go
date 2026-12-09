@@ -53,7 +53,7 @@ func StaticCredsFromEnv(get func(string) string) (model.GCPCreds, bool, error) {
 		return model.GCPCreds{}, false, nil
 	}
 	if c.Region == "" {
-		c.Region = "asia-southeast1"
+		c.Region = defaultGCPRegion
 	}
 	for _, r := range []struct{ env, val string }{
 		{"GCP_PROJECT_ID", c.ProjectID}, {"GCP_ARTIFACT_REPO", c.ArtifactRepo},

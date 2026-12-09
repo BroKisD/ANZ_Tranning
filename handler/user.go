@@ -10,6 +10,8 @@ import (
 	"anz-training/model"
 )
 
+const maxUserBody = 64 << 10
+
 type UserService interface {
 	Create(ctx context.Context, email, name string) (*model.User, error)
 	GetByEmail(ctx context.Context, email string) (*model.User, error)
@@ -26,7 +28,7 @@ type createUserReq struct {
 
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req createUserReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxUserBody)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}

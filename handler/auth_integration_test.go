@@ -267,3 +267,25 @@ func TestIntegration_ListNeverReturnsCredentials(t *testing.T) {
 		t.Fatalf("no user: got %d", code)
 	}
 }
+
+func TestIntegration_ResaveFailsRatherThanDropBYOKRef(t *testing.T) {
+	st := newFakeStore()
+	sec := &fakeSecrets{stored: map[string]string{}}
+	s := newIntegrationServer(t, st, sec)
+
+	b := gcpBody()
+	b["anthropic_api_key"] = "sk-ant-x"
+	if code, resp := do(t, s, "POST", "/api/integrations", "u1", b); code != http.StatusOK {
+		t.Fatalf("got %d %s", code, resp)
+	}
+
+	// the stored row can no longer be read: the re-save must fail, not overwrite it
+	st.rows["u1|gcp"] = model.UserIntegration{UserID: "u1", Provider: model.ProviderGCP, EncryptedCredentials: "corrupt"}
+	code, _ := do(t, s, "POST", "/api/integrations", "u1", gcpBody())
+	if code != http.StatusInternalServerError {
+		t.Fatalf("got %d, want 500", code)
+	}
+	if st.rows["u1|gcp"].EncryptedCredentials != "corrupt" {
+		t.Fatal("unreadable config was overwritten")
+	}
+}

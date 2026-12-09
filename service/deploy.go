@@ -50,6 +50,11 @@ func StepRank(step string) int {
 	return 0
 }
 
+const (
+	defaultGCPRegion     = "asia-southeast1"
+	defaultDeployTimeout = 15 * time.Minute
+)
+
 // DeployConfig is the platform-level GCP configuration (deploy mode).
 type DeployConfig struct {
 	ProjectID     string
@@ -66,13 +71,13 @@ func DeployConfigFromEnv(get func(string) string) (DeployConfig, error) {
 		ProjectID:    strings.TrimSpace(get("GCP_PROJECT_ID")),
 		Region:       strings.TrimSpace(get("GCP_REGION")),
 		ArtifactRepo: strings.TrimSpace(get("GCP_ARTIFACT_REPO")),
-		Timeout:      15 * time.Minute,
+		Timeout:      defaultDeployTimeout,
 	}
 	if cfg.ProjectID == "" {
 		return cfg, errors.New("GCP_PROJECT_ID is required")
 	}
 	if cfg.Region == "" {
-		cfg.Region = "asia-southeast1"
+		cfg.Region = defaultGCPRegion
 	}
 	if cfg.ArtifactRepo == "" {
 		cfg.ArtifactRepo = "ai-apps"
@@ -96,7 +101,7 @@ func DeployConfigFromEnv(get func(string) string) (DeployConfig, error) {
 func DeployTimeoutFromEnv(get func(string) string) (time.Duration, error) {
 	v := strings.TrimSpace(get("DEPLOY_TIMEOUT"))
 	if v == "" {
-		return 15 * time.Minute, nil
+		return defaultDeployTimeout, nil
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil || d <= 0 {

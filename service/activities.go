@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"go.temporal.io/sdk/temporal"
 
 	"anz-training/crypto"
+	"anz-training/helper"
 	"anz-training/model"
 )
 
@@ -161,8 +163,12 @@ func (a *Activities) GenerateAndOpenPR(ctx context.Context, in GenerateInput) (s
 		}
 	}
 
-	defer func() { _ = a.Gen.Cleanup(p.ID) }() // success, push failure or half-written workspace
-	defer a.keepAlive(ctx)()                   // heartbeat through generation and the push
+	defer func() { // success, push failure or half-written workspace
+		if err := a.Gen.Cleanup(p.ID); err != nil {
+			log.Printf("cleanup workspace of %s: %v", p.ID, err)
+		}
+	}()
+	defer a.keepAlive(ctx)() // heartbeat through generation and the push
 	dir, err := a.Gen.GenerateAndTest(ctx, GenerateRequest{ProjectID: p.ID, Prompt: p.Prompt, AnthropicAPIKey: apiKey})
 	if err != nil {
 		return "", fmt.Errorf("generate: %w", err)
@@ -288,7 +294,7 @@ func (a *Activities) MarkFailed(ctx context.Context, in FailInput) error {
 
 func truncateMessage(msg string) string {
 	if len(msg) > maxErrorMessageLen {
-		return msg[:maxErrorMessageLen] + "..."
+		return helper.TruncateUTF8(msg, maxErrorMessageLen) + "..."
 	}
 	return msg
 }

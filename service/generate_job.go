@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"strings"
 	"time"
 )
@@ -72,7 +73,9 @@ func putWorkspace(ctx context.Context, store ObjectStore, bucket, object, dir st
 func putFailureResult(ctx context.Context, store ObjectStore, bucket, prefix string, res JobResult) {
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	_ = putResult(fctx, store, bucket, prefix, res)
+	if err := putResult(fctx, store, bucket, prefix, res); err != nil {
+		log.Printf("generate-job: write failure result: %v", err) // the error carries no prompt or key
+	}
 }
 
 func putResult(ctx context.Context, store ObjectStore, bucket, prefix string, res JobResult) error {

@@ -40,13 +40,11 @@ func main() {
 	db, err := database.ConnectDatabase()
 	if err != nil {
 		log.Fatalf("db connect failed: %v", err)
-		panic(err)
 	}
 
 	sqlDB, err := db.DB()
 	if err != nil {
 		log.Fatalf("get sql.DB: %v", err)
-		panic(err)
 	}
 	defer sqlDB.Close()
 
@@ -86,7 +84,6 @@ func runGenerateJob() {
 func serve() {
 	if err := database.MigrateUp(); err != nil {
 		log.Fatalf("migrate up failed: %v", err)
-		panic(err)
 	}
 
 	svc := service.NewUserService(repository.NewStore(database.DB))
@@ -97,9 +94,12 @@ func serve() {
 		log.Fatal("API_KEY required")
 	}
 
+	api := func(h http.HandlerFunc) http.HandlerFunc {
+		return helper.APIKeyMiddleware(secretKey, h).ServeHTTP
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /users", helper.APIKeyMiddleware(secretKey, http.HandlerFunc(h.Create)).ServeHTTP)
-	mux.HandleFunc("GET /users", helper.APIKeyMiddleware(secretKey, http.HandlerFunc(h.Get)).ServeHTTP)
+	mux.HandleFunc("POST /users", api(h.Create))
+	mux.HandleFunc("GET /users", api(h.Get))
 
 	cipher, err := cipherFromEnv(context.Background(), os.Getenv, dialKMS)
 	if err != nil {
@@ -182,9 +182,6 @@ func serve() {
 		}
 	}
 
-	api := func(h http.HandlerFunc) http.HandlerFunc {
-		return helper.APIKeyMiddleware(secretKey, h).ServeHTTP
-	}
 	ih := handler.NewIntegrationHandler(store, secrets, cipher, handler.HeaderUserID, gh.TokenOwner)
 	mux.HandleFunc("POST /api/integrations/github", api(ih.ConnectGitHub))
 	mux.HandleFunc("POST /api/integrations", api(ih.UpsertIntegration))
@@ -273,7 +270,7 @@ func serve() {
 	if port == "" {
 		port = "8080"
 	}
-	srv := &http.Server{Addr: ":" + port, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: ":" + port, Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

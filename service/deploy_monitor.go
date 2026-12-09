@@ -59,7 +59,7 @@ func NewDeployMonitor(s MonitorStore, w RunWatcher, cfg DeployMonitorConfig) *De
 		cfg.StartTimeout = 3 * time.Minute
 	}
 	if cfg.Timeout <= 0 {
-		cfg.Timeout = 15 * time.Minute
+		cfg.Timeout = defaultDeployTimeout
 	}
 	return &DeployMonitor{store: s, watcher: w, cfg: cfg}
 }
@@ -94,7 +94,9 @@ func (m *DeployMonitor) Watch(ctx context.Context, projectID string, gh model.Gi
 		default:
 			if run.Step != "" && StepRank(run.Step) > rank {
 				rank = StepRank(run.Step)
-				_, _ = m.store.UpdateProjectIf(ctx, projectID, model.StatusDeploying, map[string]any{"current_step": run.Step})
+				if _, err := m.store.UpdateProjectIf(ctx, projectID, model.StatusDeploying, map[string]any{"current_step": run.Step}); err != nil && ctx.Err() == nil {
+					log.Printf("deploy monitor %s: record step %s: %v", projectID, run.Step, err)
+				}
 			}
 			if run.Done {
 				if run.Conclusion == "cancelled" {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"anz-training/helper"
 	"anz-training/model"
 )
+
+const maxIntegrationBody = 64 << 10
 
 // IntegrationStore is the persistence the integration handlers need.
 type IntegrationStore interface {
@@ -82,7 +85,7 @@ func (h *IntegrationHandler) ConnectGitHub(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req githubReq
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxIntegrationBody)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
@@ -132,7 +135,7 @@ func (h *IntegrationHandler) UpsertIntegration(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var req gcpReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxIntegrationBody)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
@@ -160,8 +163,17 @@ func (h *IntegrationHandler) UpsertIntegration(w http.ResponseWriter, r *http.Re
 			return
 		}
 		creds.AnthropicSecretRef = ref
-	} else if prev := h.loadGCP(r.Context(), userID); prev != nil {
-		creds.AnthropicSecretRef = prev.AnthropicSecretRef // keep existing BYOK ref
+	} else {
+		prev, err := h.loadGCP(r.Context(), userID)
+		if err != nil {
+			// never save over a config we could not read: that would drop the stored BYOK ref
+			log.Printf("load existing gcp integration: %v", err)
+			writeErr(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if prev != nil {
+			creds.AnthropicSecretRef = prev.AnthropicSecretRef // keep existing BYOK ref
+		}
 	}
 
 	if err := h.save(r.Context(), userID, model.ProviderGCP, creds); err != nil {
@@ -172,20 +184,24 @@ func (h *IntegrationHandler) UpsertIntegration(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"provider": model.ProviderGCP, "configured": true, "byok": creds.AnthropicSecretRef != ""})
 }
 
-func (h *IntegrationHandler) loadGCP(ctx context.Context, userID string) *model.GCPCreds {
+// loadGCP returns the user's stored GCP config, or nil when none exists.
+func (h *IntegrationHandler) loadGCP(ctx context.Context, userID string) (*model.GCPCreds, error) {
 	in, err := h.store.GetIntegration(ctx, userID, model.ProviderGCP)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	plain, err := h.cipher.Decrypt(ctx, in.EncryptedCredentials, crypto.AAD(userID, model.ProviderGCP))
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("decrypt: %w", err)
 	}
 	var c model.GCPCreds
-	if json.Unmarshal(plain, &c) != nil {
-		return nil
+	if err := json.Unmarshal(plain, &c); err != nil {
+		return nil, fmt.Errorf("parse: %w", err)
 	}
-	return &c
+	return &c, nil
 }
 
 // ListIntegrations handles GET /api/integrations. It only reports which

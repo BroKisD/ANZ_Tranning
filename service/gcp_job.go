@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"time"
 
 	run "cloud.google.com/go/run/apiv2"
@@ -70,13 +71,8 @@ func (c *CloudRunJobs) Close() error {
 // Run starts an execution and returns its resource name as soon as it is
 // known, without waiting for the execution to finish.
 func (c *CloudRunJobs) Run(ctx context.Context, env map[string]string, timeout time.Duration) (string, error) {
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	vars := make([]*runpb.EnvVar, 0, len(keys))
-	for _, k := range keys {
+	vars := make([]*runpb.EnvVar, 0, len(env))
+	for _, k := range slices.Sorted(maps.Keys(env)) {
 		vars = append(vars, &runpb.EnvVar{Name: k, Values: &runpb.EnvVar_Value{Value: env[k]}})
 	}
 	op, err := c.jobs.RunJob(ctx, &runpb.RunJobRequest{
