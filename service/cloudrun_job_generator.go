@@ -100,18 +100,22 @@ func (g *CloudRunJobGenerator) GenerateAndTest(ctx context.Context, req Generate
 
 	res, err := g.readResult(ctx, prefix)
 	if err != nil && !errors.Is(err, ErrObjectNotFound) {
-		return "", fmt.Errorf("read job result: %w", err)
+		return "", fmt.Errorf("read job result (execution %s): %w", exec, err)
 	}
 	if errors.Is(err, ErrObjectNotFound) {
 		return "", fmt.Errorf("generation job %s ended %s without a result", exec, state)
 	}
 	if !res.OK {
+		if res.Attempts == 0 {
+			// not a check failure (e.g. the generator itself failed): do not claim "0 attempts"
+			return "", fmt.Errorf("generation job failed: %s", boundJobOutput(res.Output, req.AnthropicAPIKey))
+		}
 		return "", &GenerationError{Attempts: res.Attempts, Output: boundJobOutput(res.Output, req.AnthropicAPIKey)}
 	}
 	if state != JobSucceeded {
 		return "", fmt.Errorf("generation job %s ended %s despite an ok result", exec, state)
 	}
-	return g.fetchWorkspace(ctx, req.ProjectID, prefix)
+	return g.fetchWorkspace(ctx, exec, req.ProjectID, prefix)
 }
 
 // wait polls the execution until it leaves the running state. On context
@@ -188,8 +192,8 @@ func (g *CloudRunJobGenerator) readResult(ctx context.Context, prefix string) (J
 
 // fetchWorkspace downloads and unpacks the artifact into a fresh workspace
 // dir, removing the dir again on any error.
-func (g *CloudRunJobGenerator) fetchWorkspace(ctx context.Context, projectID, prefix string) (dir string, err error) {
-	dir = filepath.Join(g.cfg.WorkspaceRoot, projectID)
+func (g *CloudRunJobGenerator) fetchWorkspace(ctx context.Context, exec, projectID, prefix string) (_ string, err error) {
+	dir := filepath.Join(g.cfg.WorkspaceRoot, projectID)
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err
 	}
@@ -206,11 +210,11 @@ func (g *CloudRunJobGenerator) fetchWorkspace(ctx context.Context, projectID, pr
 	}()
 	rc, err := g.store.Get(ctx, g.cfg.Bucket, prefix+"/"+workspaceObject)
 	if err != nil {
-		return "", fmt.Errorf("download workspace: %w", err)
+		return "", fmt.Errorf("download workspace (execution %s): %w", exec, err)
 	}
 	defer rc.Close()
 	if err := UnpackTo(rc, dir, maxArtifactBytes); err != nil {
-		return "", fmt.Errorf("unpack workspace: %w", err)
+		return "", fmt.Errorf("unpack workspace (execution %s): %w", exec, err)
 	}
 	return dir, nil
 }

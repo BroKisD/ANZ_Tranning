@@ -70,6 +70,8 @@ type fakeJobs struct {
 	files        map[string]string
 	result       *JobResult // written to result.json when non-nil
 	writeTar     bool
+	rawTar       []byte // written as the tarball when non-nil (overrides writeTar)
+	rawResult    []byte // written as result.json when non-nil (overrides result)
 
 	mu           sync.Mutex
 	runCalls     int
@@ -107,6 +109,12 @@ func (f *fakeJobs) Run(_ context.Context, env map[string]string, timeout time.Du
 			return "", err
 		}
 		_ = f.store.Put(context.Background(), f.bucket, prefix+"/workspace.tar.gz", &buf)
+	}
+	if f.rawTar != nil {
+		_ = f.store.Put(context.Background(), f.bucket, prefix+"/workspace.tar.gz", bytes.NewReader(f.rawTar))
+	}
+	if f.rawResult != nil {
+		_ = f.store.Put(context.Background(), f.bucket, prefix+"/result.json", bytes.NewReader(f.rawResult))
 	}
 	if f.result != nil {
 		b, _ := json.Marshal(f.result)
@@ -219,6 +227,56 @@ func TestGenerate_JobFailedWithResult(t *testing.T) {
 	}
 	if _, serr := os.Stat(filepath.Join(root, "proj1")); !os.IsNotExist(serr) {
 		t.Fatal("workspace dir left behind")
+	}
+}
+
+func TestGenerate_ZeroAttemptFailureIsPlainError(t *testing.T) {
+	f := &fakeJobs{final: JobFailed, result: &JobResult{OK: false, Output: "claude generate: boom sk-secret"}}
+	g, _, _ := newTestGen(t, f)
+	_, err := g.GenerateAndTest(context.Background(), GenerateRequest{ProjectID: "proj1", Prompt: "x", AnthropicAPIKey: "sk-secret"})
+	var ge *GenerationError
+	if err == nil || errors.As(err, &ge) {
+		t.Fatalf("err = %v (%T), want a plain error", err, err)
+	}
+	if !strings.Contains(err.Error(), "generation job failed: claude generate: boom") || strings.Contains(err.Error(), "sk-secret") ||
+		strings.Contains(err.Error(), "after 0 attempts") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestGenerate_OKResultWithBadTarballLeavesNoDir(t *testing.T) {
+	for name, f := range map[string]*fakeJobs{
+		"missing tarball": {final: JobSucceeded, result: &JobResult{OK: true, Attempts: 1}},
+		"garbled tarball": {final: JobSucceeded, result: &JobResult{OK: true, Attempts: 1}, rawTar: []byte("not a gzip stream")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, _, root := newTestGen(t, f)
+			_, err := g.GenerateAndTest(context.Background(), GenerateRequest{ProjectID: "proj1", Prompt: "x"})
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if _, serr := os.Stat(filepath.Join(root, "proj1")); !os.IsNotExist(serr) {
+				t.Fatalf("workspace dir left behind (stat err = %v)", serr)
+			}
+		})
+	}
+}
+
+func TestGenerate_GarbledResultNamesExecution(t *testing.T) {
+	f := &fakeJobs{final: JobSucceeded, rawResult: []byte("{not json")}
+	g, _, _ := newTestGen(t, f)
+	_, err := g.GenerateAndTest(context.Background(), GenerateRequest{ProjectID: "proj1", Prompt: "x"})
+	if err == nil || !strings.Contains(err.Error(), "decode result.json") || !strings.Contains(err.Error(), "executions/exec-proj1/") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestGenerate_MissingTarballErrorNamesExecution(t *testing.T) {
+	f := &fakeJobs{final: JobSucceeded, result: &JobResult{OK: true, Attempts: 1}}
+	g, _, _ := newTestGen(t, f)
+	_, err := g.GenerateAndTest(context.Background(), GenerateRequest{ProjectID: "proj1", Prompt: "x"})
+	if err == nil || !strings.Contains(err.Error(), "download workspace") || !strings.Contains(err.Error(), "executions/exec-proj1/") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
