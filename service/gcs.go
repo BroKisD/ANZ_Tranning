@@ -36,8 +36,21 @@ func NewGCS(ctx context.Context) (*GCS, error) {
 func (g *GCS) Close() error { return g.client.Close() }
 
 func (g *GCS) Put(ctx context.Context, bucket, object string, r io.Reader) error {
-	w := g.client.Bucket(bucket).Object(object).NewWriter(ctx)
+	// Cancelling the writer's context before Close aborts the upload instead of
+	// committing a truncated object. On success Close has already returned, so
+	// the deferred cancel cannot affect the finished write.
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	w := g.client.Bucket(bucket).Object(object).NewWriter(wctx)
+	return copyAndFinish(w, r, cancel)
+}
+
+// copyAndFinish streams r into w. If reading fails it calls abort before
+// Close so the upload is discarded, and returns the copy error. Otherwise it
+// returns Close's error.
+func copyAndFinish(w io.WriteCloser, r io.Reader, abort func()) error {
 	if _, err := io.Copy(w, r); err != nil {
+		abort()
 		w.Close()
 		return err
 	}
