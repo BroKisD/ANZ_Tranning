@@ -179,7 +179,7 @@ func TestGenerate_Success(t *testing.T) {
 		!strings.HasPrefix(env["OUTPUT_URI"], "gs://bkt/proj1/") {
 		t.Fatalf("env = %v", env)
 	}
-	if f.timeouts[0] != 20*time.Minute {
+	if f.timeouts[0] != 22*time.Minute {
 		t.Fatalf("timeout = %v", f.timeouts[0])
 	}
 }

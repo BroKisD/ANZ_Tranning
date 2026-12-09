@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - `GENERATOR=cloudrun-job` is the new value; `claude` and `demo` behave exactly as before.
-- Config env vars: `GENERATE_JOB_NAME` (full resource name `projects/<p>/locations/<r>/jobs/<j>`), `GENERATE_BUCKET`, `GENERATE_JOB_TIMEOUT` (default 20m; the activity's own limit is `generateTimeout` = 25m).
+- Config env vars: `GENERATE_JOB_NAME` (full resource name `projects/<p>/locations/<r>/jobs/<j>`), `GENERATE_BUCKET`, `GENERATE_JOB_TIMEOUT` (default 22m; the activity's own limit is `generateTimeout` = 25m).
 - The job's runtime service account holds only `roles/storage.objectCreator` on the output bucket. No DB, secrets, `run.*`, `iam.*`, VPC connector.
 - No credential may enter Temporal workflow history (activity inputs stay `GenerateInput{ProjectID, NoGCP}`; the key travels only in the job start request).
 - The default `go test ./...` must not call GCP; Cloud Run and GCS are behind interfaces and tested with `httptest` servers or fakes.
@@ -85,7 +85,7 @@
 **Interfaces:**
 - Consumes: `JobRunner`, `ObjectStore`, `ErrObjectNotFound` (Task 2), `UnpackTo`, `maxArtifactBytes` (Task 1), `GenerateRequest`, `GenerationError`, `projectIDRe`, `maxPromptLen`, `ErrInvalidProjectID`, `ErrInvalidPrompt` (existing, `service/claude.go`), `helper.NewID`.
 - Produces:
-  - `type JobGeneratorConfig struct { Bucket, WorkspaceRoot string; JobTimeout, PollEvery time.Duration }` (defaults: `/tmp/workspaces`, 20m, 5s).
+  - `type JobGeneratorConfig struct { Bucket, WorkspaceRoot string; JobTimeout, PollEvery time.Duration }` (defaults: `/tmp/workspaces`, 22m, 5s).
   - `func NewCloudRunJobGenerator(jobs JobRunner, store ObjectStore, cfg JobGeneratorConfig) *CloudRunJobGenerator` implementing `CodeGenerator`.
   - `type JobResult struct { OK bool \`json:"ok"\`; Attempts int \`json:"attempts"\`; Output string \`json:"output"\` }` — the contract with the job (Task 4).
   - Object layout: `<projectID>/<attemptID>/workspace.tar.gz` and `<projectID>/<attemptID>/result.json`; job env names `PROJECT_ID`, `PROMPT`, `OUTPUT_URI` (`gs://<bucket>/<projectID>/<attemptID>`), and `BYOK_ANTHROPIC_API_KEY` only when `req.AnthropicAPIKey != ""`.

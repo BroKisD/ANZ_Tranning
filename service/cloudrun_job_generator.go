@@ -28,7 +28,7 @@ const (
 type JobGeneratorConfig struct {
 	Bucket        string
 	WorkspaceRoot string        // default defaultWorkspaceRoot
-	JobTimeout    time.Duration // default 20m
+	JobTimeout    time.Duration // default 22m
 	PollEvery     time.Duration // default 5s
 }
 
@@ -58,7 +58,7 @@ func NewCloudRunJobGenerator(jobs JobRunner, store ObjectStore, cfg JobGenerator
 		cfg.WorkspaceRoot = defaultWorkspaceRoot
 	}
 	if cfg.JobTimeout <= 0 {
-		cfg.JobTimeout = 20 * time.Minute
+		cfg.JobTimeout = 22 * time.Minute
 	}
 	if cfg.PollEvery <= 0 {
 		cfg.PollEvery = 5 * time.Second

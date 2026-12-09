@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGeneratorKind_UnsetKeepsToday(t *testing.T) {
@@ -68,5 +69,28 @@ func TestGeneratorKind_RejectsUnknownValues(t *testing.T) {
 	_, err := generatorKind(env(map[string]string{"GENERATOR": "clude"}), true)
 	if err == nil || !strings.Contains(err.Error(), "clude") {
 		t.Fatalf("want an error naming the bad value, got %v", err)
+	}
+}
+
+func TestParseJobTimeout(t *testing.T) {
+	if d, err := parseJobTimeout(" "); err != nil || d != 0 {
+		t.Fatalf("unset: %v, %v", d, err)
+	}
+	if d, err := parseJobTimeout("23m"); err != nil || d != 23*time.Minute {
+		t.Fatalf("23m: %v, %v", d, err)
+	}
+	for _, s := range []string{"0", "-5m", "24m", "2h", "abc"} {
+		if _, err := parseJobTimeout(s); err == nil || !strings.Contains(err.Error(), "GENERATE_JOB_TIMEOUT") {
+			t.Errorf("%q: want an error naming GENERATE_JOB_TIMEOUT, got %v", s, err)
+		}
+	}
+}
+
+func TestGeneratorKind_CloudRunJobNameShape(t *testing.T) {
+	for _, name := range []string{"j", "projects/p/jobs/j", "projects/p/locations/r/jobs/", "x/p/locations/r/jobs/j"} {
+		e := map[string]string{"GENERATOR": "cloudrun-job", "GENERATE_JOB_NAME": name, "GENERATE_BUCKET": "b"}
+		if _, err := generatorKind(env(e), true); err == nil || !strings.Contains(err.Error(), "GENERATE_JOB_NAME") {
+			t.Errorf("%q: want an error naming GENERATE_JOB_NAME, got %v", name, err)
+		}
 	}
 }

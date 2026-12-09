@@ -2,8 +2,33 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
+	"time"
 )
+
+// maxJobTimeout keeps the job timeout under the activity's 25 minute limit,
+// which also has to cover polling, download and unpack.
+const maxJobTimeout = 24 * time.Minute
+
+var jobNameRE = regexp.MustCompile(`^projects/[^/\s]+/locations/[^/\s]+/jobs/[^/\s]+$`)
+
+// parseJobTimeout parses GENERATE_JOB_TIMEOUT. Empty means unset (0: the
+// generator's default applies); otherwise it must be > 0 and < 24m.
+func parseJobTimeout(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("GENERATE_JOB_TIMEOUT: %w", err)
+	}
+	if d <= 0 || d >= maxJobTimeout {
+		return 0, fmt.Errorf("GENERATE_JOB_TIMEOUT: %s must be > 0 and < %s", d, maxJobTimeout)
+	}
+	return d, nil
+}
 
 // generatorKind picks how code is generated: "claude" (the real CLI) or "demo" (clone a
 // template repo) or "cloudrun-job". templateMode is deploy or demo mode, where the user's own GCP
@@ -36,6 +61,9 @@ func generatorKind(getenv func(string) string, templateMode bool) (string, error
 			if strings.TrimSpace(getenv(name)) == "" {
 				return "", fmt.Errorf("GENERATOR=cloudrun-job needs %s", name)
 			}
+		}
+		if !jobNameRE.MatchString(strings.TrimSpace(getenv("GENERATE_JOB_NAME"))) {
+			return "", fmt.Errorf("GENERATE_JOB_NAME must look like projects/<project>/locations/<region>/jobs/<job>")
 		}
 		return "cloudrun-job", nil
 	default:

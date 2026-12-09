@@ -18,7 +18,12 @@ activity's `Cleanup` deletes them earlier.
 | `GENERATOR=cloudrun-job` | yes | selects this mode (works in deploy/demo mode too) |
 | `GENERATE_JOB_NAME` | yes | full name: `projects/<p>/locations/<r>/jobs/<j>` |
 | `GENERATE_BUCKET` | yes | bucket name only, no `gs://` |
-| `GENERATE_JOB_TIMEOUT` | no | Go duration, default `20m`; must stay below the activity's 25 minute limit |
+| `GENERATE_JOB_TIMEOUT` | no | Go duration, default `22m`; `serve` refuses to start unless it is > 0 and < 24m |
+
+Time budget: with the Claude defaults the worst case inside the job is about 20 minutes (generate 5m, check
+5m, fix 5m, check 5m), plus cold start, `npm install` and the upload. That is why the job timeout defaults to
+22m. The activity limit is 25m and also has to cover polling, download and unpack after the job ends, which
+is why the job timeout must stay below 24m.
 
 `serve` needs no Anthropic credential in this mode; the platform credential lives in the job (below). The
 `anz-generate` worker concurrency is 10 instead of 2, because the activity only polls.

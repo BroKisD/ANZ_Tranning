@@ -202,14 +202,12 @@ func serve() {
 			APIKey: os.Getenv("ANTHROPIC_API_KEY"), OAuthToken: os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"),
 		})
 	case "cloudrun-job":
-		var jobTimeout time.Duration // 0: the generator's default applies
-		if s := strings.TrimSpace(os.Getenv("GENERATE_JOB_TIMEOUT")); s != "" {
-			if jobTimeout, err = time.ParseDuration(s); err != nil {
-				log.Fatalf("GENERATE_JOB_TIMEOUT: %v", err)
-			}
+		jobTimeout, err := parseJobTimeout(os.Getenv("GENERATE_JOB_TIMEOUT")) // 0: the generator's default applies
+		if err != nil {
+			log.Fatal(err)
 		}
 		ctx := context.Background()
-		jobs, err := service.NewCloudRunJobs(ctx, os.Getenv("GENERATE_JOB_NAME"))
+		jobs, err := service.NewCloudRunJobs(ctx, strings.TrimSpace(os.Getenv("GENERATE_JOB_NAME")))
 		if err != nil {
 			log.Fatalf("cloud run jobs client: %v", err)
 		}
@@ -220,7 +218,7 @@ func serve() {
 		}
 		defer objects.Close()
 		gen = service.NewCloudRunJobGenerator(jobs, objects, service.JobGeneratorConfig{
-			Bucket: os.Getenv("GENERATE_BUCKET"), JobTimeout: jobTimeout,
+			Bucket: strings.TrimSpace(os.Getenv("GENERATE_BUCKET")), JobTimeout: jobTimeout,
 		})
 		generateWorkers = 10 // the activity only polls, so the cap is cost control
 	default:
