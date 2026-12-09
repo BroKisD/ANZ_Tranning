@@ -66,28 +66,36 @@ The Cloud Run Job. `--max-retries=0` is required: the job's account is `objectCr
 overwrite an object, so a retried Cloud Run task would get a 403 writing the same object names. Temporal's
 activity retry already starts a fresh execution with a fresh output prefix.
 
+Store the platform token in Secret Manager and reference it with `--set-secrets` (primary form):
+
 ```sh
+gcloud secrets create anz-claude-oauth-token --project=${PROJECT} --data-file=- <<< "<platform-token>"
+gcloud secrets add-iam-policy-binding anz-claude-oauth-token --project=${PROJECT} \
+  --member="serviceAccount:${JOB_SA}" --role=roles/secretmanager.secretAccessor
+
 gcloud run jobs create ${JOB} --project=${PROJECT} --region=${REGION} \
   --image=${IMAGE} \
   --args=generate-job \
-  --tasks=1 --max-retries=0 --task-timeout=20m \
+  --tasks=1 --max-retries=0 --task-timeout=22m \
   --service-account=${JOB_SA} \
   --cpu=2 --memory=4Gi \
-  --set-env-vars=CLAUDE_CODE_OAUTH_TOKEN=<platform-token>
+  --set-secrets=CLAUDE_CODE_OAUTH_TOKEN=anz-claude-oauth-token:latest
 ```
+
+A plain `--set-env-vars=CLAUDE_CODE_OAUTH_TOKEN=<platform-token>` also works but is weaker (the token is
+visible in the job's configuration to anyone who can view the job); use it only for throwaway testing.
+Use `ANTHROPIC_API_KEY` instead of `CLAUDE_CODE_OAUTH_TOKEN` if you have an API key.
 
 Notes on the job:
 
 - `--cpu=2 --memory=4Gi` is a starting point for `go test` and `npm install`; raise it if builds are OOM-killed.
-- The platform credential (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) is only needed for
-  template/platform-key mode, where users do not bring their own key. Prefer a Secret Manager reference
-  (`--set-secrets=ANTHROPIC_API_KEY=<secret>:latest`) over a plain env var; if you do, the job's service
-  account then needs `roles/secretmanager.secretAccessor` on that one secret only.
+- The platform credential is only needed for template/platform-key mode, where users do not bring their own
+  key. The secret binding above gives the job's service account `secretAccessor` on that one secret only.
 - Do not add `--vpc-connector`, `--network` or `--set-cloudsql-instances`. The job must have no route to the
   database.
-- Keep `--task-timeout` equal to or below `GENERATE_JOB_TIMEOUT` plus slack, and well under 25 minutes.
-- I have not verified every flag against the current `gcloud run jobs create` reference (in particular
-  `--task-timeout` accepting `20m`); check `gcloud run jobs create --help`.
+- `--task-timeout` is only the job's default: every execution started by `serve` overrides the task timeout
+  with `GENERATE_JOB_TIMEOUT` (`JobTimeout`, default 22m). Keep the two consistent anyway, and well under 25
+  minutes.
 
 ## 3. Permissions for the main app identity
 
@@ -95,48 +103,98 @@ The identity `serve` runs as (not the job's account) needs:
 
 | Need | Permission |
 |---|---|
-| Run the job with env overrides | `run.jobs.run`, and `run.jobs.runWithOverrides` if it exists |
+| Run the job with env overrides | `run.jobs.runWithOverrides` (and `run.jobs.run`) |
 | Poll an execution | `run.executions.get` |
 | Cancel an execution | `run.executions.cancel` |
 | Read the tarball and `result.json` | `storage.objects.get` on the bucket |
 | Delete them in `Cleanup` | `storage.objects.delete` on the bucket |
 
-I am not certain whether `roles/run.invoker` covers running a job with overrides. If it does not, use a
-small custom role for the Cloud Run part and grant the storage part at bucket level
-(`roles/storage.objectViewer` plus a delete permission, or a second custom role):
+Verified against the Google Cloud IAM documentation:
+
+- `roles/run.invoker` contains `run.jobs.run` but NOT `run.jobs.runWithOverrides`, so it is insufficient:
+  starting an execution with env, task count and timeout overrides is denied.
+- `roles/run.jobsExecutorWithOverrides` exists and contains `run.jobs.run`, `run.jobs.runWithOverrides` and
+  `run.executions.cancel`, but NOT `run.executions.get`. Combine it with `roles/run.viewer`, or use the
+  custom role below.
+- `run.jobs.runWithOverrides`, `run.executions.get` and `run.executions.cancel` are valid permission names.
+
+Still verify the exact names in your environment with `gcloud iam roles describe
+roles/run.jobsExecutorWithOverrides`, `gcloud iam roles describe roles/run.viewer` and
+`gcloud iam roles describe roles/run.invoker`.
+
+Custom role for the Cloud Run part (alternative to the executor + viewer pair):
 
 ```sh
 gcloud iam roles create anzGenerateJobRunner --project=${PROJECT} \
   --title="anz generate job runner" \
   --permissions=run.jobs.run,run.jobs.runWithOverrides,run.executions.get,run.executions.cancel
+```
+
+Grant it to the main app's service account on the job:
+
+```sh
+APP_SA=<main app service account email>
+gcloud run jobs add-iam-policy-binding ${JOB} --region=${REGION} --project=${PROJECT} \
+  --member="serviceAccount:${APP_SA}" --role="projects/${PROJECT}/roles/anzGenerateJobRunner"
+# or, with predefined roles:
+#   --role=roles/run.jobsExecutorWithOverrides   and a second binding with   --role=roles/run.viewer
+```
+
+`run.executions.get` acts on the execution resource; if a binding on the job does not cover it, grant that
+role (or `roles/run.viewer`) at project level instead. Observe this in the live check.
+
+Bucket access, to the same identity:
+
+```sh
+gcloud storage buckets add-iam-policy-binding gs://${BUCKET} \
+  --member="serviceAccount:${APP_SA}" --role=roles/storage.objectViewer
+```
+
+plus the delete permission. Tradeoff: either a small custom role containing only
+`storage.objects.get,storage.objects.delete` (least privilege, one more role to maintain; use it instead of
+`objectViewer`), or `roles/storage.objectAdmin` (simple, but also grants create/overwrite and ACL
+management on that bucket).
+
+```sh
 gcloud iam roles create anzGenerateBucketReader --project=${PROJECT} \
   --title="anz generate bucket reader" \
   --permissions=storage.objects.get,storage.objects.delete
+gcloud storage buckets add-iam-policy-binding gs://${BUCKET} \
+  --member="serviceAccount:${APP_SA}" --role="projects/${PROJECT}/roles/anzGenerateBucketReader"
 ```
-
-Verify the exact permission names before use with `gcloud iam roles describe roles/run.invoker`,
-`gcloud iam roles describe roles/run.developer` and the IAM permissions reference; a name that does not
-exist makes `roles create` fail, which is the cue to drop it. Grant the Cloud Run role on the job (or the
-project, if per-job binding is not available to you) and the bucket role on the bucket, to the main app's
-service account. If you have a custom role for the job, `roles/run.jobsExecutorWithOverrides` may exist as a
-predefined alternative; check before relying on it.
 
 ## 4. Security notes
 
 - A bring-your-own Anthropic key is passed as an env override on the execution. Anyone with Cloud Run
   viewer access to the project can read it in the execution's details. Limit that audience.
-- The job's account has no DB or secret access (beyond the one platform secret, if you used
-  `--set-secrets`), and cannot list or read the bucket, so generated code cannot read other projects'
-  output.
+- The `RunJob` request, including the BYOK key in the env override, is very likely recorded in Cloud Audit
+  Logs (Admin Activity logs are always on, readable by `roles/logging.viewer`, and often exported). To be
+  confirmed in the live check (section 5, item 1). This raises the priority of the "per-run Secret Manager
+  version for the key" hardening below.
+- The job's account has no DB or secret access (beyond the one platform secret), and cannot list or read the
+  bucket, so generated code cannot read other projects' output.
 - Generated code can still reach the internet from the job; it can exfiltrate whatever is in its own env,
   including the BYOK key for that run and the platform credential.
+- Objects from an older attempt are left to the 1-day lifecycle rule if `Cleanup` fails or the worker
+  restarts (the attempts map is in memory).
+- An activity aborted by a worker crash or heartbeat timeout leaves the execution running up to the job
+  timeout, in parallel with the retry.
+- The job's account has `objectCreator` on the whole bucket, so generated code could fill the bucket (cost
+  only: it cannot read, overwrite or delete; IAM Conditions on the prefix is a later hardening).
+- Generated code in the job can write its own tarball and `result.json` under its prefix (the job's token
+  is reachable). That is why the trusted side treats the tarball as hostile: any `.git` entry is rejected,
+  the unpack is strict (no links, no traversal, size cap), and `PushAndOpenPR` removes any `.git` and
+  disables hooks before running git.
 - Later hardening:
-  - Pass the key via a per-job Secret Manager version instead of an env override.
+  - Pass the key via a per-job Secret Manager version instead of an env override (higher priority, see
+    the audit log note above).
   - Egress filtering: route the job's traffic through VPC egress with Cloud NAT and firewall rules that
     allow only the package registries and the Anthropic hosts. This is the one place a VPC attachment is
     appropriate, and it must not include a route to the database.
 
 ## 5. Verify end to end
+
+Basic flow:
 
 1. Start `serve` with the variables from section 1 and create one project.
 2. In the Cloud Run console (or `gcloud run jobs executions list --job=${JOB} --region=${REGION}`) an
@@ -144,7 +202,25 @@ predefined alternative; check before relying on it.
 3. The PR is opened on the project's repository.
 4. After the workflow finishes, the project's prefix in the bucket is empty
    (`gcloud storage ls gs://${BUCKET}/<project-id>/`).
-5. As the job's service account the bucket cannot be listed or read; for example with
-   `--impersonate-service-account=${JOB_SA}`, `gcloud storage ls gs://${BUCKET}` is denied.
-6. In the Temporal UI no API key appears in any workflow or activity payload (checklist item 6 in
+5. In the Temporal UI no API key appears in any workflow or activity payload (checklist item 6 in
    [temporal.md](temporal.md)).
+6. As the job's service account the bucket cannot be listed or read. The tester needs
+   `roles/iam.serviceAccountTokenCreator` on the job's service account to impersonate it:
+   `gcloud storage ls gs://${BUCKET} --impersonate-service-account=${JOB_SA}` is denied, and so is reading
+   a known object: `gcloud storage cat gs://${BUCKET}/<project-id>/result.json
+   --impersonate-service-account=${JOB_SA}`.
+
+Extended live checks (do not tick what was not observed):
+
+1. With and without a BYOK key, check whether the `RunJob` audit log entry contains the override env.
+2. A self-cancelled and a console-cancelled execution reach a terminal Completed condition, and the
+   CancelledCount mapping in `service/gcp_job.go` (`executionState`) holds.
+3. On task timeout the container receives SIGTERM, and the failure `result.json` is written.
+4. A `Put` whose writer context is cancelled leaves no object, checked with an objectCreator-only identity.
+5. The `RunJob` overrides (env, TaskCount 1, Timeout) work with exactly the documented role or custom role,
+   and fail with `roles/run.invoker` alone.
+6. `op.Metadata().Name` is filled in immediately after `RunJob` returns.
+7. objectCreator-only resumable uploads work from the job, and a second write to the same object name is
+   denied.
+8. A tarball containing `.git/` is rejected.
+9. The job has no route to the DB (a connection attempt to the DB's private IP from the job fails).

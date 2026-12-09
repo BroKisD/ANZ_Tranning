@@ -142,4 +142,5 @@
 - [ ] **Step 1:** Follow `docs/cloud-run-job.md` to create the bucket, service accounts and job in a test project.
 - [ ] **Step 2:** Run `serve` with `GENERATOR=cloudrun-job`, create a project, and confirm: the execution appears in Cloud Run, the PR is opened, the bucket prefix is deleted afterwards, and the job's service account cannot list or read the bucket (`gcloud storage ls` as that account is denied).
 - [ ] **Step 3:** Confirm in the Temporal UI that no API key appears in any workflow or activity payload (checklist item 6 in `docs/temporal.md`).
+- [ ] **Step 3b:** Run the extended live checks listed at the end of section 5 of `docs/cloud-run-job.md` (audit log contents for RunJob, cancelled-execution mapping, SIGTERM failure result, cancelled Put leaves no object, override roles vs `roles/run.invoker`, `op.Metadata().Name`, objectCreator-only resumable upload and overwrite denial, `.git` tarball rejected, no route to the DB).
 - [ ] **Step 4:** Report the results; do not tick checklist items that were not observed.
