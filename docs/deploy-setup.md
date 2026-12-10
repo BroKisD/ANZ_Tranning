@@ -81,8 +81,8 @@ would freeze runs and lose approvals. It costs one idle instance.
 ## Platform settings are derived in CI
 
 Nothing is set by hand on the Cloud Run service and no extra secrets are needed. On every push to `main`,
-`ci-cd.yml` runs `scripts/render-service.py`, which adds the deploy-mode settings to `service.yml` (on the runner
-only) before `gcloud run services replace`. The values come from what the workflow already uses:
+`ci-cd.yml` fills the `${...}` placeholders in `service.yml` (API) and `worker.yml` (worker) with `envsubst`
+(on the runner only) before `gcloud run services replace`. It fails early if a value is missing. The values come from what the workflow already uses:
 
 | Setting | Source |
 |---|---|
@@ -120,8 +120,8 @@ Then set `KMS_KEY_NAME` to the key's full resource name:
 `/cryptoKeyVersions/N` suffix must **not** be included).
 
 - **CI/CD:** add it as a GitHub *repository variable* (Settings -> Secrets and variables -> Actions -> **Variables**).
-  It is a resource name, not a secret. `ci-cd.yml` passes it to `scripts/render-service.py`, which puts it on the
-  Cloud Run service. Leave the variable unset and the deploy keeps using `ENCRYPTION_MASTER_KEY` as before.
+  It is a resource name, not a secret. CI no longer passes it to the service (the optional-settings script was removed); to
+  use KMS in production add `KMS_KEY_NAME` to `service.yml` and `worker.yml` by hand. Until then the deploy uses `ENCRYPTION_MASTER_KEY`.
 - **Local:** put `KMS_KEY_NAME` in `.env` (needs `gcloud auth application-default login` with access to the key).
 - **IAM:** the role goes to the Cloud Run **runtime** service account, not the WIF deployer account.
 
@@ -136,17 +136,16 @@ secrets if one is absent. It also pins one always-on instance (min = max = 1, CP
 
 ## Real Claude generation (instead of the template)
 
-By default deploy and demo mode clone `DEMO_TEMPLATE_REPO`. With `GENERATOR=claude` the platform runs the real
+Locally, deploy and demo mode clone `DEMO_TEMPLATE_REPO` by default. With `GENERATOR=claude` the platform runs the real
 `claude` CLI to write the app, runs `go vet` and `go test` on it (up to 2 attempts), then opens the PR as usual.
 Design: `docs/superpowers/specs/2026-12-08-real-claude-generation-design.md`.
 
 1. Create the token: run `claude setup-token` on a machine logged in to the Claude subscription you want to use.
 2. Store it in **Secret Manager** as a secret named `CLAUDE_CODE_OAUTH_TOKEN`, and let the runtime service account
    read it (`Secret Manager Secret Accessor`).
-3. Add the GitHub repository **variable** `GENERATOR` with the value `claude` (Settings -> Secrets and variables ->
-   Actions -> Variables). Push to `main`. `render-service.py` then adds `GENERATOR`, the secret reference and a
-   bigger service (2 CPU, 4Gi, because generated files live in memory-backed `/tmp`). With the variable unset
-   nothing changes and the secret is not needed.
+3. Production does not use a `GENERATOR` variable any more: it always runs in the Cloud Run Job (`GENERATOR=cloudrun-job`
+   is set in `worker.yml`). This in-process mode is for local runs only. Put the token on the job instead (see
+   `docs/cloud-run-job.md`).
 4. Locally: put `GENERATOR=claude` and `CLAUDE_CODE_OAUTH_TOKEN=...` in `.env`; `docker compose` passes both to the app (the image has the CLI and Go). Running the binary directly needs `claude` and Go on `PATH` and the variables exported.
 
 Things to know:

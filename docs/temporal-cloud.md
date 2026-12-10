@@ -27,10 +27,9 @@ from environment variables (`temporal_conn.go`); nothing else in the code change
 3. **GitHub Actions secrets** (repo settings, or `gh secret set NAME`): `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE`.
    They are not very sensitive, but they live next to the other deploy settings.
 
-`scripts/render-service.py` adds all three to `service.yml` at deploy time and fails with
-`missing GitHub Actions secret(s): ...` if step 3 is not done. It also keeps the service at one
-always-on instance with CPU always allocated, because the Temporal worker runs inside the app and
-must keep polling between requests.
+CI puts all three into `service.yml` and `worker.yml` at deploy time (`envsubst`) and fails with
+`missing GitHub Actions secret/variable: ...` if step 3 is not done. `worker.yml` keeps the worker at one
+always-on instance with CPU always allocated, because the Temporal worker must keep polling between requests.
 
 ## Try it locally against Temporal Cloud first
 

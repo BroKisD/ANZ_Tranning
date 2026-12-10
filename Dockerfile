@@ -31,6 +31,8 @@ USER app
 EXPOSE 8080
 
 ENTRYPOINT ["/app"]
+# "serve" runs the API and the Temporal worker in one process (local, docker compose).
+# In Cloud Run the same image runs as two services: `api` and `worker` (the `args` in service.yml and worker.yml).
 CMD ["serve"]
 
 # ========== GENERATOR ==========

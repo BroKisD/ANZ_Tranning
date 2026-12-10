@@ -54,3 +54,64 @@ Tick an item only after you saw it.
   run was lost on restart too): approve returns `no pending run`.
 - The dev server stores history in a file on the `temporal_data` volume; it is for training,
   not production.
+
+## Changing the workflow safely (versioning)
+
+A run can wait up to 24h for approval, and a deploy replaces the worker (the worker
+lives inside the server process) while runs are open. The new worker **replays** each
+open run's recorded history against the **new** code. If the new code issues different
+commands (a step added, removed or reordered, a timer changed), replay fails with
+`TMPRL1100 ... nondeterministic workflow definition code` and the run is stuck.
+
+**Rules**
+- Changing an *activity's body* is safe. Changing the *sequence* in `ProjectWorkflow` /
+  `RedeployWorkflow` (activities, timers, signal waits, their order) is not.
+- Wrap such a change in `workflow.GetVersion(ctx, "<change-id>", workflow.DefaultVersion, 1)`
+  and keep the old branch until no open run uses it (check the Temporal UI).
+- `go test ./service -run TestReplay` replays histories recorded from earlier code
+  (`service/testdata/histories`, including runs paused at approval and at the deploy
+  wait). An unversioned sequence change fails it. Run it before merging.
+- After a versioned change ships, re-record the baselines so the new path is covered:
+  `RECORD_HISTORIES=1 TEMPORAL_ADDRESS=localhost:7233 go test ./service -run TestRecordHistories`
+  (needs a Temporal server, for example `docker compose up temporal`).
+
+**Not covered yet:** CI runs the replay test, but nothing stops a deploy while runs are
+open. Worker Versioning (pin old runs to the old build) is the next step if the
+workflow changes often.
+
+## Running the API and the worker as two services
+
+One image, three ways to start it (`main.go`, `serve(role)`):
+
+| Command | Runs | Used for |
+|---|---|---|
+| `serve` (default) | HTTP API **and** Temporal worker | local runs, `docker compose` |
+| `api` | HTTP API only (starts and signals workflows) | Cloud Run service `anz-training-service`, can scale to zero |
+| `worker` | Temporal worker only, plus `GET /healthz` | Cloud Run service `anz-training-worker`, always on |
+
+Why two services: a worker receives no HTTP requests, it polls Temporal. Cloud Run would
+throttle it or scale it to zero, so the worker needs `minScale: 1` and CPU always
+allocated. The API is request-driven, so it keeps scale-to-zero. They also deploy and scale
+independently, and a separate worker is the first step toward Temporal Worker Versioning.
+
+How CI deploys them (`.github/workflows/ci-cd.yml`):
+1. Two committed files, one per service: `service.yml` (API, `args: ["api"]`, scale to zero) and
+   `worker.yml` (worker, `args: ["worker"]`, `minScale 1`, CPU always allocated). Both use the same
+   image. CI fills their `${...}` placeholders from GitHub secrets with `envsubst`, fails early if one is
+   missing, and runs `gcloud run services replace --dry-run` on both before deploying.
+2. The API deploys first (it runs the database migrations), then the worker. Workflows
+   started by the new API wait in the task queue until the new worker is up.
+
+Things to know:
+- The `worker` role skips migrations and does not need `API_KEY`. The `api` role needs no
+  generator settings (`GENERATOR`, `GENERATE_*`, Claude secret).
+- The two files repeat the same env on purpose (simple and visible). When you add a secret or
+  variable, add it to **both** files.
+- Production always generates with `GENERATOR=cloudrun-job`: `worker.yml` sets it, CI builds the slim
+  `server` image for both services and the `generator` image for the job. The repository variables
+  `GENERATE_JOB_NAME` and `GENERATE_BUCKET` are required (CI fails without them). `KMS_KEY_NAME` (repository variable, a Cloud KMS key name) is also required and goes to both services.
+- The generate concurrency cap (`maxGenerate`) now applies **per worker instance**. The worker
+  is pinned to one instance, so the cap is the real limit until you raise `maxScale`.
+- First rollout: the existing service becomes API-only on the first deploy, so for a short
+  moment no worker is running until `anz-training-worker` exists. Open runs resume when it starts.
+- CI does not delete `anz-training-worker` in the "service.yml is missing" teardown step.

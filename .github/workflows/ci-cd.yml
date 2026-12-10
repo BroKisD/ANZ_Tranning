@@ -57,16 +57,10 @@ jobs:
         run: go test -v -tags=integration ./...
 
       - name: Build Docker image
-        env:
-          GENERATOR: ${{ vars.GENERATOR }}
+        # two images: the slim `server` (API and worker) and the `generator` (claude CLI + Go, runs in the Cloud Run Job)
         run: |
-          if [ "$GENERATOR" = "cloudrun-job" ]; then
-            # generation runs in a Cloud Run Job: a slim server image, and a separate image for the job
-            docker build --target server -t anz-training:${{ github.sha }} .
-            docker build --target generator -t anz-training-generator:${{ github.sha }} .
-          else
-            docker build -t anz-training:${{ github.sha }} .
-          fi
+          docker build --target server -t anz-training:${{ github.sha }} .
+          docker build --target generator -t anz-training-generator:${{ github.sha }} .
 
       - name: Authorize Docker to Artifact Registry
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -76,35 +70,31 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           IMAGE_BASE: asia-southeast1-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/anz-repo/anz-training
-          GENERATOR: ${{ vars.GENERATOR }}
         run: |
           docker tag anz-training:${{ github.sha }} $IMAGE_BASE:${{ github.sha }}
           docker push $IMAGE_BASE:${{ github.sha }}
-          if [ "$GENERATOR" = "cloudrun-job" ]; then
-            docker tag anz-training-generator:${{ github.sha }} $IMAGE_BASE-generator:${{ github.sha }}
-            docker push $IMAGE_BASE-generator:${{ github.sha }}
-          fi
+          docker tag anz-training-generator:${{ github.sha }} $IMAGE_BASE-generator:${{ github.sha }}
+          docker push $IMAGE_BASE-generator:${{ github.sha }}
 
       - name: Point the Cloud Run Job at the new generator image
         # the job must run the same version as the server: the two sides share env names, the result format and the tarball layout
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.GENERATOR == 'cloudrun-job'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           IMAGE_BASE: asia-southeast1-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/anz-repo/anz-training
           GENERATE_JOB_NAME: ${{ vars.GENERATE_JOB_NAME }}
         run: |
+          [ -n "$GENERATE_JOB_NAME" ] || { echo "missing GitHub Actions variable: GENERATE_JOB_NAME"; exit 1; }
           # GENERATE_JOB_NAME is projects/<p>/locations/<r>/jobs/<j>
           JOB="${GENERATE_JOB_NAME##*/}"
           REGION="$(echo "$GENERATE_JOB_NAME" | cut -d/ -f4)"
           PROJECT="$(echo "$GENERATE_JOB_NAME" | cut -d/ -f2)"
           gcloud run jobs update "$JOB" --project "$PROJECT" --region "$REGION" \
             --image "$IMAGE_BASE-generator:${{ github.sha }}"
-       
-      - name: Prepare and Validate service.yml
+
+      - name: Prepare and Validate service.yml and worker.yml
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
-          IMAGE_BASE: asia-southeast1-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/anz-repo/anz-training
-          # deploy-mode settings are derived here from what this workflow already uses: no extra secrets,
-          # nothing set on the Cloud Run console
+          IMAGE: asia-southeast1-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/anz-repo/anz-training:${{ github.sha }}
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           GCP_REGION: asia-southeast1
           GCP_ARTIFACT_REPO: anz-repo
@@ -113,21 +103,34 @@ jobs:
           DEMO_TEMPLATE_REPO: https://github.com/${{ github.repository }}
           TEMPORAL_ADDRESS: ${{ secrets.TEMPORAL_ADDRESS }}
           TEMPORAL_NAMESPACE: ${{ secrets.TEMPORAL_NAMESPACE }}
-          # optional: a Cloud KMS key name (a repository *variable*, not a secret). Empty keeps the master-key scheme.
+          # a Cloud KMS key name: a repository *variable* (it is a resource name, not a secret), see docs/deploy-setup.md
           KMS_KEY_NAME: ${{ vars.KMS_KEY_NAME }}
-          # optional: "claude" turns on real Claude generation (needs the CLAUDE_CODE_OAUTH_TOKEN secret in Secret Manager)
-          GENERATOR: ${{ vars.GENERATOR }}
-          # required when GENERATOR=cloudrun-job (repository variables, not secrets), see docs/cloud-run-job.md
+          # repository variables (not secrets), see docs/cloud-run-job.md
           GENERATE_JOB_NAME: ${{ vars.GENERATE_JOB_NAME }}
           GENERATE_BUCKET: ${{ vars.GENERATE_BUCKET }}
-          GENERATE_JOB_TIMEOUT: ${{ vars.GENERATE_JOB_TIMEOUT }}
         run: |
-          sed -i "s|image:.*|image: $IMAGE_BASE:${{ github.sha }}|g" service.yml
-          pip install --quiet pyyaml
-          python3 scripts/render-service.py service.yml
-          gcloud run services replace service.yml --region asia-southeast1 --dry-run
+          # one image, two services: service.yml runs `api`, worker.yml runs `worker`.
+          # Fail early on a missing secret instead of deploying an empty value.
+          VARS="IMAGE GCP_PROJECT_ID GCP_REGION GCP_ARTIFACT_REPO GCP_WIF_PROVIDER GCP_SERVICE_ACCOUNT DEMO_TEMPLATE_REPO TEMPORAL_ADDRESS TEMPORAL_NAMESPACE GENERATE_JOB_NAME GENERATE_BUCKET KMS_KEY_NAME"
+          for v in $VARS; do
+            [ -n "${!v}" ] || { echo "missing GitHub Actions secret/variable: $v"; exit 1; }
+          done
+          # only these variables are replaced; any other $ in the files is left alone
+          SUBST="$(for v in $VARS; do printf '${%s} ' "$v"; done)"
+          for f in service.yml worker.yml; do
+            envsubst "$SUBST" < "$f" > "rendered-$f"
+            gcloud run services replace "rendered-$f" --region asia-southeast1 --dry-run
+          done
 
-      - name: Deploy to Cloud Run
+      - name: Deploy the API to Cloud Run
+        # first: the API runs the database migrations the new worker may rely on
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
-          gcloud run services replace service.yml --region asia-southeast1
+          gcloud run services replace rendered-service.yml --region asia-southeast1
+
+      - name: Deploy the Temporal worker to Cloud Run
+        # a separate always-on service (the `worker` role): it polls Temporal, so it cannot scale to zero.
+        # Runs started by the new API simply wait in the queue until this worker is up.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          gcloud run services replace rendered-worker.yml --region asia-southeast1

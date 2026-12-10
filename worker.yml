@@ -1,0 +1,91 @@
+# Temporal worker (args: worker). Always on: it polls Temporal, so it cannot scale to zero or be CPU-throttled.
+# It listens on 8080 only for Cloud Run's health check (GET /healthz). CI fills the ${...} placeholders from GitHub secrets with envsubst (see .github/workflows/ci-cd.yml).
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: anz-training-worker
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/ingress-status: all
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/cloudsql-instances: project-9991dcfb-85ec-4182-b68:asia-southeast1:anz-trainning
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 300
+      serviceAccountName: 386127327935-compute@developer.gserviceaccount.com
+      containers:
+        - image: ${IMAGE}
+          args: ["worker"]
+          ports:
+            - containerPort: 8080
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          env:
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: DB_USER
+                  key: latest
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: DB_PASSWORD
+                  key: latest
+            - name: DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: DB_NAME
+                  key: latest
+            - name: INSTANCE_CONNECTION_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: INSTANCE_CONNECTION_NAME
+                  key: latest
+            - name: DB_SOCKET_DIR
+              valueFrom:
+                secretKeyRef:
+                  name: DB_SOCKET_DIR
+                  key: latest
+            - name: GCP_PROJECT_ID
+              value: "${GCP_PROJECT_ID}"
+            - name: GCP_REGION
+              value: "${GCP_REGION}"
+            - name: GCP_ARTIFACT_REPO
+              value: "${GCP_ARTIFACT_REPO}"
+            - name: GCP_WIF_PROVIDER
+              value: "${GCP_WIF_PROVIDER}"
+            - name: GCP_SERVICE_ACCOUNT
+              value: "${GCP_SERVICE_ACCOUNT}"
+            - name: DEMO_TEMPLATE_REPO
+              value: "${DEMO_TEMPLATE_REPO}"
+            - name: TEMPORAL_ADDRESS
+              value: "${TEMPORAL_ADDRESS}"
+            - name: TEMPORAL_NAMESPACE
+              value: "${TEMPORAL_NAMESPACE}"
+            - name: KMS_KEY_NAME
+              value: "${KMS_KEY_NAME}"
+            # AI generation runs in a Cloud Run Job (docs/cloud-run-job.md); the worker only starts and polls it
+            - name: GENERATOR
+              value: "cloudrun-job"
+            - name: GENERATE_JOB_NAME
+              value: "${GENERATE_JOB_NAME}"
+            - name: GENERATE_BUCKET
+              value: "${GENERATE_BUCKET}"
+            - name: ENCRYPTION_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ENCRYPTION_MASTER_KEY
+                  key: latest
+            - name: TEMPORAL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: TEMPORAL_API_KEY
+                  key: latest

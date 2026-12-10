@@ -33,10 +33,9 @@ push. Set them as GitHub repository **variables** instead (Settings > Secrets an
 | `GENERATE_BUCKET` | the bucket name |
 | `GENERATE_JOB_TIMEOUT` | optional, e.g. `22m` |
 
-With `GENERATOR=cloudrun-job` the workflow then: builds the `server` and `generator` images, pushes both
+In production the workflow always runs in this mode. It: builds the `server` and `generator` images, pushes both
 (`anz-training` and `anz-training-generator`, tagged with the commit), runs `gcloud run jobs update` so the job
-runs the same version as the server, and `scripts/render-service.py` writes the variables into `service.yml`
-(it refuses to deploy if the job name or bucket is missing). Create the job once by hand (section 2); CI only
+runs the same version as the server, and `worker.yml` gets `GENERATOR`, `GENERATE_JOB_NAME` and `GENERATE_BUCKET` (CI refuses to deploy if the job name or bucket is missing). Create the job once by hand (section 2); CI only
 updates its image afterwards. The workflow's deployer account (`WIF_SERVICE_ACCOUNT`) needs permission to update
 the job (for example `roles/run.developer`) and `roles/iam.serviceAccountUser` on the job's service account;
 check `scripts/grant-platform-roles.sh` and add them there if they are missing. Not tested end to end here.
