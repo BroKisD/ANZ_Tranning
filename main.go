@@ -23,7 +23,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatalf("usage: %s {serve|migrate up|migrate status|migrate down-to <v>|generate-job}", os.Args[0])
+		log.Fatalf("usage: %s {serve|api|worker|migrate up|migrate status|migrate down-to <v>|generate-job}", os.Args[0])
 	}
 
 	// The Cloud Run Job has no database; handle it before any DB access.
@@ -49,8 +49,8 @@ func main() {
 	defer sqlDB.Close()
 
 	switch os.Args[1] {
-	case "serve":
-		serve()
+	case "serve", "api", "worker":
+		serve(os.Args[1])
 	case "migrate":
 		runMigrate(os.Args[2:])
 	default:
@@ -81,16 +81,30 @@ func runGenerateJob() {
 	}
 }
 
-func serve() {
-	if err := database.MigrateUp(); err != nil {
-		log.Fatalf("migrate up failed: %v", err)
+// serve runs the platform in one of three roles:
+//
+//	serve   HTTP API and Temporal worker in one process (local runs, docker compose)
+//	api     HTTP API only: starts and signals workflows but runs none, so it can scale to zero
+//	worker  Temporal worker only: it polls for work, so it must stay running. It still
+//	        listens on PORT with /healthz, because Cloud Run requires every service to.
+//
+// Splitting api and worker lets each be deployed and scaled on its own.
+func serve(role string) {
+	runAPI, runWorker := role != "worker", role != "api"
+	log.Printf("role: %s (http api: %t, temporal worker: %t)", role, runAPI, runWorker)
+
+	// the worker skips migrations: the api owns the schema, and two services must not migrate at once
+	if runAPI {
+		if err := database.MigrateUp(); err != nil {
+			log.Fatalf("migrate up failed: %v", err)
+		}
 	}
 
 	svc := service.NewUserService(repository.NewStore(database.DB))
 	h := handler.NewUserHandler(svc)
 
 	secretKey := os.Getenv("API_KEY")
-	if secretKey == "" {
+	if secretKey == "" && runAPI {
 		log.Fatal("API_KEY required")
 	}
 
@@ -187,13 +201,17 @@ func serve() {
 	mux.HandleFunc("POST /api/integrations", api(ih.UpsertIntegration))
 	mux.HandleFunc("GET /api/integrations", api(ih.ListIntegrations))
 
-	kind, err := generatorKind(os.Getenv, demo || deploy)
-	if err != nil {
-		log.Fatal(err)
+	kind := "none" // the api role runs no generation, so it needs no generator settings
+	if runWorker {
+		var err error
+		if kind, err = generatorKind(os.Getenv, demo || deploy); err != nil {
+			log.Fatal(err)
+		}
 	}
 	var gen service.CodeGenerator
 	generateWorkers := 0
 	switch kind {
+	case "none":
 	case "claude":
 		gen = service.NewClaude(service.ClaudeConfig{
 			APIKey: os.Getenv("ANTHROPIC_API_KEY"), OAuthToken: os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"),
@@ -235,16 +253,18 @@ func serve() {
 		log.Fatalf("temporal: %v", err)
 	}
 	defer tc.Close()
-	acts := &service.Activities{
-		Store: store, Integrations: store, GitHub: gh, Gen: gen,
-		Secrets: secretReader, Deployer: deployer, Cipher: cipher,
-	}
-	if pollDeploys {
-		acts.Monitor = service.NewDeployMonitor(store, gh, service.DeployMonitorConfig{Timeout: deployTimeout})
-	}
-	stopWorkers, err := service.StartWorkers(tc, acts, generateWorkers)
-	if err != nil {
-		log.Fatalf("temporal worker: %v", err)
+	stopWorkers := func() {}
+	if runWorker {
+		acts := &service.Activities{
+			Store: store, Integrations: store, GitHub: gh, Gen: gen,
+			Secrets: secretReader, Deployer: deployer, Cipher: cipher,
+		}
+		if pollDeploys {
+			acts.Monitor = service.NewDeployMonitor(store, gh, service.DeployMonitorConfig{Timeout: deployTimeout})
+		}
+		if stopWorkers, err = service.StartWorkers(tc, acts, generateWorkers); err != nil {
+			log.Fatalf("temporal worker: %v", err)
+		}
 	}
 	runner := service.NewTemporalRunner(tc, store, service.WorkflowConfig{
 		RepoOnly: repoOnly, Demo: demo, Deploy: deploy, Polling: pollDeploys, DeployTimeout: deployTimeout,
@@ -270,7 +290,11 @@ func serve() {
 	if port == "" {
 		port = "8080"
 	}
-	srv := &http.Server{Addr: ":" + port, Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
+	var handlerToServe http.Handler = mux
+	if !runAPI {
+		handlerToServe = healthMux()
+	}
+	srv := &http.Server{Addr: ":" + port, Handler: handlerToServe, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -315,4 +339,12 @@ func runMigrate(args []string) {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// healthMux is all the worker role serves: Cloud Run needs a listening port to
+// mark the instance healthy, and a worker has no other HTTP surface.
+func healthMux() *http.ServeMux {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	return m
 }
